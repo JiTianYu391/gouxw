@@ -56,9 +56,8 @@ export async function setCommunity(name: string): Promise<void> {
   await (await db).put('settings', name, 'community')
 }
 
-export function createCard(community: string, from?: Card): Card {
+export function createCard(from?: Card): Card {
   const now = Date.now()
   const spec = from ? plain(from.spec) : sampleSpec()
-  if (!from) spec.queryLine = spec.queryLine.replaceAll(DEFAULT_COMMUNITY, community)
   return { id: newCardId(), spec, createdAt: now, updatedAt: now, lockedAt: null, copiedFrom: from?.id ?? null }
 }

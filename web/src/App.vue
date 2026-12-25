@@ -52,7 +52,7 @@ async function guard(run: () => Promise<void>) {
 }
 
 async function add(from?: Card) {
-  const c = createCard(community.value, from)
+  const c = createCard(from)
   await saveCard(c)
   cards.value.unshift(c)
   currentId.value = c.id
@@ -71,17 +71,8 @@ watch(
 
 async function renameCommunity(e: Event) {
   const name = (e.target as HTMLInputElement).value.trim() || DEFAULT_COMMUNITY
-  const old = community.value
-  if (name === old) return
-  await guard(async () => {
-    community.value = name
-    await setCommunity(name)
-    for (const c of cards.value) {
-      if (c.lockedAt || !c.spec.queryLine.includes(old)) continue
-      c.spec.queryLine = c.spec.queryLine.replaceAll(old, name)
-      await saveCard(c)
-    }
-  })
+  community.value = name
+  await guard(() => setCommunity(name))
 }
 
 function download(kind: 'pdf' | 'json') {

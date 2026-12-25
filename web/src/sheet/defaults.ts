@@ -1,11 +1,11 @@
 import type { SheetSpec } from './types'
 
-/** 与样张相同的结构：30 道单选每题 2 分，解答题 8、10、12、10 分，满分 100 */
+/** 题目结构与样张相同：30 道单选每题 2 分，解答题 8、10、12、10 分，满分 100；考号按本单位用 4 位 */
 export function sampleSpec(): SheetSpec {
   return {
     title: '实习考试阶段练习一',
-    queryLine: '成绩查询:登录【社区名称】实习考试系统',
-    examNoDigits: 8,
+    queryLine: '成绩查询:登录goutoustdio.top/exam查看',
+    examNoDigits: 4,
     objective: { count: 30, options: 4, score: 2 },
     subjective: [
       { score: 8, height: 65.1 },

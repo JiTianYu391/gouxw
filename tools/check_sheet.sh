@@ -13,5 +13,6 @@ trap 'kill $server 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -sf -o /dev/null http://localhost:4173/ && break; sleep .1; done
 node tools/shoot_sheet.cjs http://localhost:4173/ "$out"
 pdftoppm -r 300 -png -singlefile "$out/空白答题卡.pdf" "$out/10-整页-300DPI"
-python3 tools/compare_sample.py "$sample" "$out/10-整页-300DPI.png" "$out" "$out/private"
-python3 tools/check_template.py "$out/坐标模板.json" "$out/10-整页-300DPI.png"
+python3 tools/check_template.py "$out/坐标模板.json" "$out/10-整页-300DPI.png" "$out"
+pdftoppm -r 300 -png -singlefile "$out/private/对照用-8位考号.pdf" "$out/private/对照用-8位考号"
+python3 tools/compare_sample.py "$sample" "$out/private/对照用-8位考号.png" "$out" "$out/private"

@@ -6,7 +6,7 @@ export class LayoutError extends Error {}
 
 const NOTICE = [
   '注意事项：',
-  '1. 答题前请填写姓名、班级，并填涂准考证号。',
+  '1. 答题前请填写姓名、部门，并填涂准考证号。',
   '2. 选择题用2B铅笔填涂，解答题用黑色签字笔书写。',
   '3. 请在对应题号的框内作答，超出框线的内容无效。',
 ]
@@ -79,7 +79,7 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
 
   const payload = `GX1-${cardId}-1`
   drawQr(payload, m.qr, fill)
-  ;['姓名:', '班级:', '考号:'].forEach((s, i) => text(s, m.person.x, m.person.cy[i], m.person.size, { bold: true }))
+  ;['姓名:', '部门:', '考号:'].forEach((s, i) => text(s, m.person.x, m.person.cy[i], m.person.size, { bold: true }))
 
   // 准考证号
   const examW = spec.examNoDigits * e.colW

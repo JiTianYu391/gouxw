@@ -16,18 +16,18 @@ const [url, out] = process.argv.slice(2)
   await page.screenshot({ path: `${out}/01-页面-草稿.png` })
 
   // 首次下载会先弹出锁定确认
-  const save = async (button, file, first) => {
+  const save = async (button, file, first, shot) => {
     let trigger = page.getByRole('button', { name: button })
     if (first) {
       await trigger.click()
       trigger = page.getByRole('button', { name: '锁定并下载' })
       await trigger.waitFor()
-      await page.screenshot({ path: `${out}/02-页面-锁定确认.png` })
+      if (shot) await page.screenshot({ path: `${out}/${shot}` })
     }
     const [download] = await Promise.all([page.waitForEvent('download'), trigger.click()])
     await download.saveAs(`${out}/${file}`)
   }
-  await save('下载 PDF', '空白答题卡.pdf', true)
+  await save('下载 PDF', '空白答题卡.pdf', true, '02-页面-锁定确认.png')
   await page.getByText('结构已锁定').waitFor()
   await save('下载坐标模板', '坐标模板.json')
   await page.screenshot({ path: `${out}/03-页面-已锁定.png` })
@@ -38,6 +38,12 @@ const [url, out] = process.argv.slice(2)
   await page.getByRole('button', { name: '复制为新卡' }).click()
   await page.locator('input[name=title]:enabled').waitFor()
   const cards = await page.locator('nav li').count()
+  // 样张是 8 位考号，用复制出的这张卡改成 8 位，专供与样张比对
+  await page.locator('input[name=examNoDigits]').fill('8')
+  await save('下载 PDF', 'private/对照用-8位考号.pdf', true)
+  await page.getByRole('button', { name: '复制为新卡' }).click()
+  await page.locator('input[name=examNoDigits]:enabled').fill('4')
+
   // 默认关闭的开关打开后，看有无重叠
   await page.locator('input[name=showNotice]').check()
   await page.locator('input[name=showExample]').check()

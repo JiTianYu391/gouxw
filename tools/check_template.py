@@ -1,6 +1,6 @@
 """核对 JSON 坐标模板与 PDF 渲染图：模板里的每个位置都要能在图上找到对应的印刷内容。
 
-用法: python3 tools/check_template.py <坐标模板.json> <300DPI 渲染图.png>
+用法: python3 tools/check_template.py <坐标模板.json> <300DPI 渲染图.png> [放大图输出目录]
 """
 import json
 import sys
@@ -49,6 +49,11 @@ for item in t["subjective"]:
     for c in item["bar"]["cells"]:
         cells += 1
         check((dark(c, .4) > 0) == (c["value"] is not None), f"第 {item['no']} 题打分格 {c['value']}")
+
+if len(sys.argv) > 3:
+    for name, box in {"11-准考证号区": (118, 15, 192, 83), "12-客观题区": (10, 82, 201, 154), "13-打分条-31题": (7, 153, 204, 178), "14-打分条-33题": (218, 71, 414, 92), "15-左栏头部": (0, 0, 205, 84)}.items():
+        a, b, c, d = (round(v * D) for v in box)
+        cv2.imwrite(f"{sys.argv[3]}/{name}.png", g[b:d, a:c])
 print(f"二维码 {text}；考号填涂位 {bubbles}，选项框 {options}，打分格 {cells}；不符 {len(fails)} 项")
 for f in fails:
     print("  ", f)

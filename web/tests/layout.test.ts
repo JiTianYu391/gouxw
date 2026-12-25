@@ -52,6 +52,18 @@ describe('样张结构', () => {
     near(a(26).y - a(5).y, 10)
   })
 
+  it('考号 4 位，每位 0 到 9，右边线与样张一致', () => {
+    expect(t.examNo.digits.map((d) => d.options.map((o) => o.value))).toEqual(Array(4).fill([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]))
+    near(t.examNo.digits[3].write.x + t.examNo.digits[3].write.w, 187.22)
+  })
+
+  it('印部门和本系统网址', () => {
+    const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
+    expect(texts).toContain('部门:')
+    expect(texts.join()).not.toContain('班级')
+    expect(texts).toContain('成绩查询:登录goutoustdio.top/exam查看')
+  })
+
   it('默认不印样张没有的内容', () => {
     const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
     expect(texts.join()).not.toMatch(/注意事项|填涂示例|zhixue|智学/)
