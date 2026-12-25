@@ -61,7 +61,7 @@ describe('样张结构', () => {
     const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
     expect(texts).toContain('部门:')
     expect(texts.join()).not.toContain('班级')
-    expect(texts).toContain('成绩查询:登录goutoustdio.top/exam查看')
+    expect(texts).toContain('成绩查询:登录goutoustdio.top/exam查看(用户名和初始密码均为准考证号)')
   })
 
   it('默认不印样张没有的内容', () => {

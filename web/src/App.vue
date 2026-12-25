@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { DEFAULT_COMMUNITY } from './org'
 import { loadFont } from './sheet/fonts'
 import { layoutSheet, totalScore } from './sheet/layout'
 import type { SheetLayout } from './sheet/types'
-import { type Card, createCard, DEFAULT_COMMUNITY, getCommunity, listCards, removeCard, saveCard, setCommunity } from './store'
+import { type Card, createCard, getCommunity, listCards, removeCard, saveCard, setCommunity } from './store'
 import SheetForm from './ui/SheetForm.vue'
 import SheetPreview from './ui/SheetPreview.vue'
 
@@ -18,7 +19,7 @@ const pending = ref<'pdf' | 'json' | null>(null)
 
 const card = computed(() => cards.value.find((c) => c.id === currentId.value))
 const locked = computed(() => !!card.value?.lockedAt)
-const systemName = computed(() => `${community.value}实习考试系统`)
+const systemName = computed(() => `${community.value} 实习考试系统`)
 const result = computed<{ layout?: SheetLayout; error?: string }>(() => {
   if (!card.value) return {}
   try {

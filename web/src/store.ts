@@ -1,4 +1,5 @@
 import { openDB, type DBSchema } from 'idb'
+import { DEFAULT_COMMUNITY } from './org'
 import { newCardId, sampleSpec } from './sheet/defaults'
 import type { SheetSpec } from './sheet/types'
 
@@ -23,8 +24,6 @@ const db = openDB<Schema>('gouxw', 1, {
     d.createObjectStore('settings')
   },
 })
-
-export const DEFAULT_COMMUNITY = '【社区名称】'
 
 const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 

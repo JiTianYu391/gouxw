@@ -4,7 +4,7 @@ import type { SheetSpec } from './types'
 export function sampleSpec(): SheetSpec {
   return {
     title: '实习考试阶段练习一',
-    queryLine: '成绩查询:登录goutoustdio.top/exam查看',
+    queryLine: '成绩查询:登录goutoustdio.top/exam查看(用户名和初始密码均为准考证号)',
     examNoDigits: 4,
     objective: { count: 30, options: 4, score: 2 },
     subjective: [
