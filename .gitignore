@@ -1,0 +1,6 @@
+node_modules/
+dist/
+__pycache__/
+# 含样张画面的对比图：样张上有真实考生的手写内容和准考证号，不进公开仓库
+screenshots/**/private/
+web/public/pdfjs/
