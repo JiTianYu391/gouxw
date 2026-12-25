@@ -5,7 +5,7 @@ export type ScoreIssue = 'none' | 'gray' | 'multiple' | 'outside' | 'border' | '
 
 export interface ChoiceReading {
   no: number
-  /** 只有唯一且清楚的填涂才有值 */
+  /** 填涂清楚才有值；多选题为按字母顺序排列的多个字母 */
   value: string | null
   /** 判定为已涂的选项 */
   marked: string[]
@@ -37,8 +37,10 @@ export interface PageReading {
     corners: number
     color: boolean
   }
-  /** 只有正面有考号和单选题 */
+  /** 只有正面有考号、缺考标记和选择题 */
   examNo: ExamReading | null
+  /** 缺考标记，null 为涂得不清楚；第 2 版存下的结果没有这一项 */
+  absent?: boolean | null
   objective: ChoiceReading[]
   subjective: ScoreReading[]
 }

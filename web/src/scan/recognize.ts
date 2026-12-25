@@ -1,6 +1,7 @@
 import jsQR from 'jsqr'
 import { type PageCode, parsePageCode } from '../sheet/code'
-import { A4 } from '../sheet/metrics'
+import { brackets } from '../sheet/layout'
+import { A4, QR_SPOTS } from '../sheet/metrics'
 import type { Rect, SheetTemplate } from '../sheet/types'
 import { apply, center, distance, fitHomography, type Homography, nearest, type Point, round } from './geometry'
 import { type Cv, findBlobs, findPartialPoses, findPoses, flatten, type Keep, looksLikeScan, type Mat, mismatch, type Pose, WHITE } from './locate'
@@ -17,6 +18,8 @@ export const RULES = {
   /** 可疑：未到已涂，但墨量高于此值且不低于最深选项的三成，例如没擦干净或只画了勾 */
   doubtful: 0.1,
   doubtfulRatio: 0.3,
+  /** 多选题里淡的一笔可能是真选了，放严到两成 */
+  doubtfulRatioMany: 0.2,
   /** 红色程度（R 比 G、B 中较大者高出多少）的门槛：噪声的倍数，以及上下限 */
   redNoise: 6,
   redMin: 16,
@@ -106,11 +109,11 @@ export function recognizePage(cv: Cv, image: Pixels, findTemplate: (cardId: stri
     const page = template?.pages.find((p) => p.no === code.page)
     if (!template || !page) return fail('unknown-card', code)
     const front = page.no === 1
-    const questions = template.subjective.filter((q) => q.bar.page === page.no)
+    const barred = template.subjective.flatMap((q) => (q.bar && q.page === page.no ? [{ no: q.no, bar: q.bar }] : []))
 
-    // 2. 用打分条两侧的小块再校正一次
+    // 2. 用打分条两侧或页面左侧的小块再校正一次
     const pairs = [...pose.pairs]
-    for (const m of questions.flatMap((q) => q.bar.markers)) {
+    for (const m of [...page.markers, ...barred.flatMap((q) => q.bar.markers)]) {
       const c = center(m)
       const near = nearest(blobs.filter((b) => mismatch(b, m, pose.h, 0.35) !== null), apply(pose.h, c), 6 * scaleOf(pose.h))
       if (near) pairs.push([c, near])
@@ -141,15 +144,18 @@ export function recognizePage(cv: Cv, image: Pixels, findTemplate: (cardId: stri
       return [...outline(d.write), seg(x, y + wh, x, bottom), seg(x + w, y + wh, x + w, bottom)]
     })
     const exam = align(pageGray, examLines)
-    const groups = Array.from({ length: front ? Math.ceil(template.objective.length / 5) : 0 }, (_, i) => template.objective.slice(i * 5, i * 5 + 5))
-    const choice = groups.map((g) => align(pageGray, g.flatMap((q) => q.options.map(outline))))
-    const bars = questions.map((q) => align(pageGray, q.bar.cells.map(outline)))
-    const aligned = [exam, ...choice, ...bars]
-    if (aligned.some((a) => a.atLimit)) return fail('distorted', code)
-    const strengths = aligned.flatMap((a) => a.strengths)
-    const typical = [...strengths].sort((a, b) => a - b)[strengths.length >> 1]
-    const answers = template.subjective.flatMap((q) => q.regions.filter((r) => r.page === page.no))
-    const washed = strengths.filter((s) => s < typical * RULES.washed).length
+    const shape = template.bubble === 'box' ? outline : brackets
+    const groups = front ? groupChoices(template) : []
+    const choice = groups.map((g) => align(pageGray, g.flatMap((q) => q.options.map(shape))))
+    const shiftOf = new Map(groups.flatMap((g, i) => g.map((q) => [q.no, choice[i].shift] as const)))
+    const bars = barred.map((q) => align(pageGray, q.bar.cells.map(outline)))
+    if ([exam, ...choice, ...bars].some((a) => a.atLimit)) return fail('distorted', code)
+    // 框线和选项的粗细不同，先各自除以同类的中位数；某一类整体淡掉时，用全页的水平兜底
+    const kinds = [[exam, ...bars], choice].map((list) => list.flatMap((a) => a.strengths))
+    const overall = median(kinds.flat())
+    const strengths = kinds.flatMap((list) => { const typical = Math.max(median(list), overall * 0.4); return list.map((v) => v / typical) })
+    const answers = template.subjective.flatMap((q) => (q.no === q.task ? q.regions.filter((r) => r.page === page.no) : []))
+    const washed = strengths.filter((v) => v < RULES.washed).length
     const view = kind === 'photo' || options.view !== false ? keep(warp(cv, keep, rgb, h, area, PX_PER_MM)) : null
     if (washed > (kind === 'photo' ? 0 : 2) || (kind === 'photo' && glareArea(view!, answers) > RULES.glareArea)) return fail('glare', code)
 
@@ -181,8 +187,9 @@ export function recognizePage(cv: Cv, image: Pixels, findTemplate: (cardId: stri
           color,
         },
         examNo: front ? readExamNo(template, (r) => ink(r, exam.shift)) : null,
-        objective: front ? readObjective(template, (r, i) => ink(r, choice[Math.floor(i / 5)].shift)) : [],
-        subjective: questions.map((q, i) => readBar(cv, keep, calm, q, bars[i].shift, color, contrast)),
+        absent: front && template.absent ? readAbsent(ink(template.absent, align(pageGray, [outline(template.absent)], exam.shift).shift)) : false,
+        objective: front ? readObjective(template, (r, no) => ink(r, shiftOf.get(no)!)) : [],
+        subjective: barred.map((q, i) => readBar(cv, keep, calm, q, bars[i].shift, color, contrast)),
       },
     }
   } finally {
@@ -206,9 +213,11 @@ function warp(cv: Cv, keep: Keep, src: Mat, h: Homography, area: Rect, scale: nu
   return out
 }
 
-/** 正反面的二维码位置不同，两处都试 */
+/** 各版式和正反面的二维码位置不同，逐处试 */
 function readPageCode(cv: Cv, keep: Keep, gray: Mat, h: Homography): PageCode | null {
-  for (const [q, scales] of [[A4.qr, [10, 6]], [A4.back.qr, [18, 12]]] as const) {
+  for (const q of QR_SPOTS) {
+    // 二维码越小，取样越密
+    const scales = [240 / q.size, 150 / q.size].map((v) => Math.min(18, Math.round(v)))
     const pad = q.size * 0.15
     for (const scale of scales) {
       const crop = keep(warp(cv, keep, gray, h, { x: q.x - pad, y: q.y - pad, w: q.size + 2 * pad, h: q.size + 2 * pad }, scale))
@@ -300,8 +309,11 @@ type Segment = [x1: number, y1: number, x2: number, y2: number]
 const seg = (x1: number, y1: number, x2: number, y2: number): Segment => [x1, y1, x2, y2]
 const outline = (r: Rect): Segment[] => [seg(r.x, r.y, r.x + r.w, r.y), seg(r.x, r.y + r.h, r.x + r.w, r.y + r.h), seg(r.x, r.y, r.x, r.y + r.h), seg(r.x + r.w, r.y, r.x + r.w, r.y + r.h)]
 
-/** 在小范围内平移，使印刷线条对得最准；strengths 是每个图形线条的墨量 */
-function align(gray: Mat, shapes: Segment[][]): { shift: Point; strengths: number[]; atLimit: boolean } {
+/**
+ * 在小范围内平移，使印刷线条对得最准；strengths 是每个图形线条的墨量。
+ * 给了 from 就只在它附近找，用于自己线条太少、要借邻近区域定大概位置的图形
+ */
+function align(gray: Mat, shapes: Segment[][], from?: Point): { shift: Point; strengths: number[]; atLimit: boolean } {
   const { data, cols, rows } = gray
   const points = shapes.map((lines) =>
     lines.flatMap(([x1, y1, x2, y2]) => {
@@ -323,7 +335,9 @@ function align(gray: Mat, shapes: Segment[][]): { shift: Point; strengths: numbe
   }
   const all = points.flat()
   const limit = Math.round(1.6 * PX_PER_MM)
-  let best = { dx: 0, dy: 0, v: sum(all, 0, 0) }
+  const x0 = Math.round((from?.x ?? 0) * PX_PER_MM)
+  const y0 = Math.round((from?.y ?? 0) * PX_PER_MM)
+  let best = { dx: x0, dy: y0, v: sum(all, x0, y0) }
   const search = (cx: number, cy: number, r: number, step: number) => {
     for (let dy = cy - r; dy <= cy + r; dy += step)
       for (let dx = cx - r; dx <= cx + r; dx += step) {
@@ -331,7 +345,7 @@ function align(gray: Mat, shapes: Segment[][]): { shift: Point; strengths: numbe
         if (v > best.v) best = { dx, dy, v }
       }
   }
-  search(0, 0, limit, 2)
+  search(x0, y0, from ? 6 : limit, 2)
   search(best.dx, best.dy, 1, 1)
   // 纸张弯曲时组内各处的偏移不同，每个图形再单独找一次最准的位置
   const slack = [-4, -3, -2, -1, 0, 1, 2, 3, 4]
@@ -363,11 +377,11 @@ function baseline(levels: number[]): number {
   return s[Math.floor(s.length * 0.3)] ?? 0
 }
 
-export function judgeMarks(levels: number[]): { marked: number[]; issue: ChoiceIssue | null } {
+export function judgeMarks(levels: number[], many = false): { marked: number[]; issue: ChoiceIssue | null } {
   const top = Math.max(...levels)
   const marked = levels.flatMap((v, i) => (v >= RULES.marked && v >= top * RULES.markedRatio ? [i] : []))
-  const doubtful = levels.some((v, i) => !marked.includes(i) && v >= RULES.doubtful && v >= top * RULES.doubtfulRatio)
-  const issue = marked.length > 1 ? 'multiple' : doubtful ? 'unclear' : marked.length === 0 ? 'blank' : null
+  const doubtful = levels.some((v, i) => !marked.includes(i) && v >= RULES.doubtful && v >= top * (many ? RULES.doubtfulRatioMany : RULES.doubtfulRatio))
+  const issue = marked.length > 1 && !many ? 'multiple' : doubtful ? 'unclear' : marked.length === 0 ? 'blank' : null
   return { marked, issue }
 }
 
@@ -381,15 +395,48 @@ function readExamNo(t: SheetTemplate, ink: (r: Rect) => number): PageReading['ex
   return { digits, value: issue ? null : digits.join(''), issue }
 }
 
-function readObjective(t: SheetTemplate, ink: (r: Rect, index: number) => number): ChoiceReading[] {
-  const levels = t.objective.map((q, i) => q.options.map((o) => ink(o, i)))
+function readObjective(t: SheetTemplate, ink: (r: Rect, no: number) => number): ChoiceReading[] {
+  const levels = t.objective.map((q) => q.options.map((o) => ink(o, q.no)))
   const base = baseline(levels.flat())
   return t.objective.map((q, i) => {
-    const { marked, issue } = judgeMarks(levels[i].map((v) => v - base))
+    const { marked, issue } = judgeMarks(levels[i].map((v) => v - base), q.type === 'multiple')
     const names = marked.map((k) => q.options[k].value)
-    return { no: q.no, value: issue ? null : names[0], marked: names, issue }
+    return { no: q.no, value: issue ? null : names.join(''), marked: names, issue }
   })
 }
+
+/** 缺考标记：true 已涂，false 没涂，null 拿不准。框里没有印字，不用减底墨 */
+function readAbsent(level: number): boolean | null {
+  return level >= RULES.marked ? true : level >= RULES.doubtful ? null : false
+}
+
+/**
+ * 按列分组对齐。一列的选项太少时，容易被涂黑的痕迹带偏，就与同一排相邻的列合在一起
+ */
+function groupChoices(t: SheetTemplate): SheetTemplate['objective'][] {
+  const groups: SheetTemplate['objective'][] = []
+  const size = (g: SheetTemplate['objective']) => g.reduce((n, q) => n + q.options.length, 0)
+  const top = (g: SheetTemplate['objective']) => g[0].options[0].y
+  for (const s of t.sections) {
+    const columns: SheetTemplate['objective'][] = []
+    let last: SheetTemplate['objective'][number] | null = null
+    for (const no of s.nos) {
+      const q = t.objective.find((o) => o.no === no)!
+      const same = last && Math.abs(last.options[0].x - q.options[0].x) < 0.1 && q.options[0].y > last.options[0].y && q.options[0].y - last.options[0].y < q.options[0].h * 2.5
+      if (same) columns[columns.length - 1].push(q)
+      else columns.push([q])
+      last = q
+    }
+    let open: SheetTemplate['objective'] | null = null
+    for (const c of columns) {
+      if (open && Math.abs(top(open) - top(c)) < 0.1 && (size(open) < 12 || size(c) < 12)) open.push(...c)
+      else groups.push((open = [...c]))
+    }
+  }
+  return groups
+}
+
+const median = (list: number[]) => [...list].sort((a, b) => a - b)[list.length >> 1] ?? 0
 
 // ---------- 打分条 ----------
 
@@ -401,7 +448,7 @@ function hasColor({ data }: Pixels): boolean {
   return false
 }
 
-function readBar(cv: Cv, keep: Keep, rgb: Mat, q: SheetTemplate['subjective'][number], shift: Point, color: boolean, contrast: number): ScoreReading {
+function readBar(cv: Cv, keep: Keep, rgb: Mat, q: { no: number; bar: NonNullable<SheetTemplate['subjective'][number]['bar']> }, shift: Point, color: boolean, contrast: number): ScoreReading {
   const none = (issue: ScoreReading['issue'], lines: number[] = []): ScoreReading => ({ no: q.no, score: null, lines, issue })
   if (!color) return none('gray')
   const edge = 0.35

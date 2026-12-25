@@ -1,11 +1,13 @@
 import { type DBSchema, openDB } from 'idb'
 import { DEFAULT_COMMUNITY } from './org'
 import type { Resolved } from './scan/grade'
+import { DEFAULT_RULES, type Mark, type Rules } from './scan/marks'
 import type { FailureCode, PageReading } from './scan/types'
 import type { PageCode } from './sheet/code'
-import { newCardId, sampleSpec } from './sheet/defaults'
+import { DEFAULT_SPEC, newCardId } from './sheet/defaults'
 import { validateSpec } from './sheet/layout'
-import type { SheetSpec, SheetTemplate } from './sheet/types'
+import type { SheetSpec, SheetTemplate, StyleId } from './sheet/types'
+import { upgradeSpec, upgradeTemplate } from './sheet/upgrade'
 
 export interface Card {
   id: string
@@ -18,8 +20,9 @@ export interface Card {
   template: SheetTemplate | null
   /** 已印到第几份，下次接着编号 */
   issued: number
-  /** 单选答案，锁定后仍可改 */
+  /** 选择题答案，锁定后仍可改；多选题为按字母顺序排列的多个字母 */
   answers: string[]
+  rules: Rules
   /** 从别的设备导入的卡只用于识别，不能再印，否则编号会重复 */
   imported: boolean
   copiedFrom: string | null
@@ -47,26 +50,52 @@ export interface Failed {
   source: Blob | null
 }
 
+/** 改分日志，只增不改。copy 为 0 表示影响整场，例如改标准答案 */
+export interface Log {
+  id?: number
+  cardId: string
+  copy: number
+  at: number
+  by: string
+  /** 哪一项，例如“第 31 题”“考号” */
+  item: string
+  from: string
+  to: string
+  reason: string
+}
+export type LogEntry = Omit<Log, 'id' | 'at'>
+
 interface Schema extends DBSchema {
   cards: { key: string; value: Card }
   settings: { key: string; value: string }
   scans: { key: string; value: Scan; indexes: { cardId: string } }
   failed: { key: string; value: Failed }
+  marks: { key: string; value: Mark; indexes: { cardId: string } }
+  logs: { key: number; value: Log; indexes: { cardId: string } }
 }
 
-const db = openDB<Schema>('gouxw', 2, {
+const db = openDB<Schema>('gouxw', 3, {
   async upgrade(d, from, _, tx) {
     if (from < 1) {
       d.createObjectStore('cards', { keyPath: 'id' })
       d.createObjectStore('settings')
-    } else {
-      // 第 1 版是 A3 卡，没有正式印过，改成 A4 后按草稿处理
-      const cards = tx.objectStore('cards')
-      for (const c of await cards.getAll()) await cards.put({ ...c, lockedAt: null, template: null, issued: 0, answers: [], imported: false })
     }
-    d.createObjectStore('scans', { keyPath: 'id' }).createIndex('cardId', 'cardId')
-    d.createObjectStore('failed', { keyPath: 'id' })
+    if (from < 2) {
+      d.createObjectStore('scans', { keyPath: 'id' }).createIndex('cardId', 'cardId')
+      d.createObjectStore('failed', { keyPath: 'id' })
+    }
+    d.createObjectStore('marks', { keyPath: 'id' }).createIndex('cardId', 'cardId')
+    d.createObjectStore('logs', { keyPath: 'id', autoIncrement: true }).createIndex('cardId', 'cardId')
+    const cards = tx.objectStore('cards')
+    for (const c of await cards.getAll()) {
+      // 第 1 版是 A3 卡，没有正式印过，改成 A4 后按草稿处理；第 2 版的卡已经印出，保留原来的坐标
+      const draft = from < 2 ? { lockedAt: null, template: null, issued: 0, answers: [], imported: false } : { template: c.template && upgradeTemplate(c.template) }
+      await cards.put({ ...c, rules: { ...DEFAULT_RULES }, spec: upgradeSpec(c.spec), ...draft })
+    }
   },
+  blocked: () => alert('请先关闭本系统的其他标签页，再刷新这一页'),
+  // 另一个标签页要升级数据库时让出来，否则它打不开
+  blocking: (_, __, e) => (e.target as IDBDatabase).close(),
 })
 
 const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v))
@@ -100,9 +129,9 @@ export async function issueCopies(id: string, n: number): Promise<number> {
 }
 
 export async function removeCard(id: string): Promise<void> {
-  const tx = (await db).transaction(['cards', 'scans'], 'readwrite')
+  const tx = (await db).transaction(['cards', 'scans', 'marks', 'logs'], 'readwrite')
   await tx.objectStore('cards').delete(id)
-  for (const key of await tx.objectStore('scans').index('cardId').getAllKeys(id)) await tx.objectStore('scans').delete(key)
+  for (const name of ['scans', 'marks', 'logs'] as const) for (const key of await tx.objectStore(name).index('cardId').getAllKeys(id)) await tx.objectStore(name).delete(key as never)
   await tx.done
 }
 
@@ -116,14 +145,42 @@ export async function listScans(cardId: string): Promise<Scan[]> {
 export async function addScan(scan: Scan): Promise<void> {
   await (await db).put('scans', scan)
 }
-export async function saveResolved(id: string, resolved: Resolved): Promise<void> {
-  const tx = (await db).transaction('scans', 'readwrite')
-  const scan = await tx.store.get(id)
-  if (scan) await tx.store.put({ ...scan, resolved: plain(resolved) })
+/** 改人工结论，同时记日志；两者在一个事务里，不会只成一半 */
+export async function saveResolved(id: string, resolved: Resolved, log: LogEntry): Promise<void> {
+  const tx = (await db).transaction(['scans', 'logs'], 'readwrite')
+  const scans = tx.objectStore('scans')
+  const scan = await scans.get(id)
+  if (scan) {
+    await scans.put({ ...scan, resolved: plain(resolved) })
+    await tx.objectStore('logs').add({ ...log, at: Date.now() })
+  }
   await tx.done
 }
 export async function removeScan(id: string): Promise<void> {
   await (await db).delete('scans', id)
+}
+
+export async function listMarks(cardId: string): Promise<Mark[]> {
+  return (await db).getAllFromIndex('marks', 'cardId', cardId)
+}
+/** 存一次评分。另一个标签页里别人已经评过同一项时拒绝，不覆盖 */
+export async function saveMark(mark: Mark, log: LogEntry): Promise<void> {
+  const tx = (await db).transaction(['marks', 'logs'], 'readwrite')
+  const marks = tx.objectStore('marks')
+  const old = await marks.get(mark.id)
+  if (old && old.by !== mark.by) {
+    await tx.done
+    throw new Error(`这一份刚刚已由 ${old.by} 评过，没有覆盖`)
+  }
+  await marks.put(plain(mark))
+  await tx.objectStore('logs').add({ ...log, at: Date.now() })
+  await tx.done
+}
+export async function listLogs(cardId: string): Promise<Log[]> {
+  return (await (await db).getAllFromIndex('logs', 'cardId', cardId)).reverse()
+}
+export async function addLog(log: LogEntry): Promise<void> {
+  await (await db).add('logs', { ...log, at: Date.now() })
 }
 
 export async function listFailed(): Promise<Failed[]> {
@@ -143,10 +200,18 @@ export async function setCommunity(name: string): Promise<void> {
   await (await db).put('settings', name, 'community')
 }
 
-export function createCard(from?: Card): Card {
+export async function getReviewer(): Promise<string> {
+  return (await (await db).get('settings', 'reviewer')) ?? ''
+}
+export async function setReviewer(name: string): Promise<void> {
+  await (await db).put('settings', name, 'reviewer')
+}
+
+export function createCard(from: Card | StyleId): Card {
   const now = Date.now()
-  const spec = from ? plain(from.spec) : sampleSpec()
-  return { id: newCardId(), spec, createdAt: now, updatedAt: now, lockedAt: null, template: null, issued: 0, answers: [], imported: false, copiedFrom: from?.id ?? null }
+  const copy = typeof from === 'string' ? null : from
+  const spec = copy ? plain(copy.spec) : DEFAULT_SPEC[from as StyleId]()
+  return { id: newCardId(), spec, createdAt: now, updatedAt: now, lockedAt: null, template: null, issued: 0, answers: [], rules: copy ? { ...copy.rules } : { ...DEFAULT_RULES }, imported: false, copiedFrom: copy?.id ?? null }
 }
 
 /** 由另一台设备下载的坐标模板还原出一张只用于识别的卡 */
@@ -157,8 +222,10 @@ export function cardFromTemplate(text: string): Card {
   } catch {
     throw new Error('这不是坐标模板文件')
   }
-  if (t?.schema !== 'gouxw.sheet-template/2') throw new Error('这不是坐标模板文件，或版本不对')
+  // 阶段②下载的模板是第 2 版，换成现在的格式再用
+  if (/^gouxw\.sheet-template\/[23]$/.test(t?.schema)) t = upgradeTemplate(t)
+  else throw new Error('这不是坐标模板文件，或版本不对')
   if (!/^[2-9A-HJ-NP-Z]{8}$/.test(t.cardId) || !t.spec || validateSpec(t.spec).length || !t.pages?.length || !t.objective || !t.subjective) throw new Error('坐标模板内容不完整')
   const now = Date.now()
-  return { id: t.cardId, spec: t.spec, createdAt: now, updatedAt: now, lockedAt: now, template: t, issued: 0, answers: [], imported: true, copiedFrom: null }
+  return { id: t.cardId, spec: t.spec, createdAt: now, updatedAt: now, lockedAt: now, template: t, issued: 0, answers: [], rules: { ...DEFAULT_RULES }, imported: true, copiedFrom: null }
 }

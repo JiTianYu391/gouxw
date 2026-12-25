@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { PDFDocument } from 'pdf-lib'
 import { describe, expect, it } from 'vitest'
 import { pageCode, parsePageCode } from '../src/sheet/code'
-import { newCardId, sampleSpec } from '../src/sheet/defaults'
+import { answerRow, newCardId, objectiveRow, sampleSpec } from '../src/sheet/defaults'
 import { LayoutError, layoutSheet, validateSpec } from '../src/sheet/layout'
 import { MissingGlyphError, renderPdf } from '../src/sheet/pdf'
 import type { FontFile } from '../src/sheet/fonts'
@@ -24,10 +24,10 @@ describe('样张结构', () => {
   })
 
   it('解答题框位置与样张测量值一致', () => {
-    near(t.subjective[0].bar.y, 160.28)
-    near(t.subjective[1].bar.y, 225.39)
-    near(t.subjective[2].bar.y, 74.85)
-    near(t.subjective[3].bar.y, 156.03)
+    near(t.subjective[0].bar!.y, 160.28)
+    near(t.subjective[1].bar!.y, 225.39)
+    near(t.subjective[2].bar!.y, 74.85)
+    near(t.subjective[3].bar!.y, 156.03)
     const last = t.subjective[3].regions[0]
     near(last.y + last.h, 244.21)
   })
@@ -35,12 +35,12 @@ describe('样张结构', () => {
   it('32 题跨页，续答区在背面顶部；其余题不跨页', () => {
     expect(t.subjective.map((q) => q.regions.map((r) => r.page))).toEqual([[1], [1, 2], [2], [2]])
     near(t.subjective[1].regions[1].y, 19.95)
-    expect(t.subjective.map((q) => q.bar.page)).toEqual([1, 1, 2, 2])
+    expect(t.subjective.map((q) => q.page)).toEqual([1, 1, 2, 2])
   })
 
   it('打分条 22 格，最右一格留空，从右往左为 0 到满分', () => {
     for (const q of t.subjective) {
-      const values = q.bar.cells.map((c) => c.value).reverse()
+      const values = q.bar!.cells.map((c) => c.value).reverse()
       expect(values).toHaveLength(22)
       expect(values[0]).toBeNull()
       expect(values.slice(1, q.score + 2)).toEqual(Array.from({ length: q.score + 1 }, (_, i) => i))
@@ -98,7 +98,7 @@ describe('份号', () => {
   })
 
   it('题少时只有一页', () => {
-    const { pages, template } = layoutSheet(ID, { ...sampleSpec(), subjective: [{ score: 8, height: 60 }] })
+    const { pages, template } = layoutSheet(ID, { ...sampleSpec(), subjective: [answerRow('解答题', 8, 60)] })
     expect([pages.length, template.pages.length]).toEqual([1, 1])
     expect(pages[0].some((p) => p.t === 'text' && p.text === '第1页 共1页')).toBe(true)
   })
@@ -106,13 +106,13 @@ describe('份号', () => {
 
 describe('可变结构', () => {
   it.each([[5, 1], [25, 1], [26, 2], [50, 2], [51, 3]])('%i 道单选占 %i 排，外框随题量变化', (count, batches) => {
-    const spec = { ...sampleSpec(), objective: { count, options: 4, score: 1 }, subjective: [] }
+    const spec = { ...sampleSpec(), objective: [objectiveRow('单选题', 'single', count, 4, 1)], subjective: [] }
     const ys = new Set(layoutSheet(ID, spec).template.objective.filter((_, i) => i % 5 === 0).map((q) => q.options[0].y))
     expect(ys.size).toBe(batches)
   })
 
   it.each([2, 3, 5, 6, 7, 8])('%i 个选项时不超出边框，组间不重叠', (options) => {
-    const spec = { ...sampleSpec(), objective: { count: 40, options, score: 1 }, subjective: [] }
+    const spec = { ...sampleSpec(), objective: [objectiveRow('单选题', 'single', 40, options, 1)], subjective: [] }
     const boxes = layoutSheet(ID, spec).template.objective.flatMap((q) => q.options)
     expect(Math.max(...boxes.map((b) => b.x + b.w))).toBeLessThan(196.2)
     for (let i = 0; i < boxes.length; i++)
@@ -124,7 +124,7 @@ describe('可变结构', () => {
 
   it('放不下时报错，不输出残缺的卡', () => {
     const tall = sampleSpec()
-    tall.subjective.push({ score: 10, height: 120 })
+    tall.subjective.push(answerRow('', 10, 120))
     expect(() => layoutSheet(ID, tall)).toThrow(LayoutError)
     expect(() => layoutSheet(ID, { ...sampleSpec(), title: '很长的考试标题'.repeat(8) })).toThrow(/标题过长/)
   })
@@ -133,6 +133,8 @@ describe('可变结构', () => {
     const spec = sampleSpec()
     spec.subjective[0].score = 21
     expect(validateSpec(spec).join()).toMatch(/第 31 题满分/)
+    // 不印打分条时不受格数限制
+    expect(validateSpec({ ...spec, bars: false })).toEqual([])
   })
 })
 

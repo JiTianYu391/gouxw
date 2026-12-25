@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
-import type { Pending, Resolved } from '../scan/grade'
-import type { Sheet } from '../scan/sheets'
+import { computed, ref, watch } from 'vue'
+import { describe, nameOfKey, useUrls } from '../exam'
+import type { Pending } from '../scan/grade'
+import { type Sheet, statusOf } from '../scan/sheets'
 import { copyText } from '../sheet/code'
 import { A4 } from '../sheet/metrics'
 import type { Rect } from '../sheet/types'
@@ -9,7 +10,7 @@ import type { Card, Scan } from '../store'
 import Crop from './Crop.vue'
 
 const props = defineProps<{ card: Card; sheet: Sheet; hasNext: boolean }>()
-const emit = defineEmits<{ close: []; next: []; resolve: [scan: Scan, resolved: Resolved]; remove: [scan: Scan] }>()
+const emit = defineEmits<{ close: []; next: []; resolve: [key: string, value: string | null, reason: string]; remove: [scan: Scan] }>()
 
 const template = computed(() => props.card.template!)
 const front = computed(() => props.sheet.pages[0][0] as Scan | undefined)
@@ -17,9 +18,10 @@ const examDraft = ref('')
 const examPattern = computed(() => `[0-9]{${template.value.examNo.digits.length}}`)
 watch(() => [props.sheet.copy, props.sheet.grade.examNo], () => (examDraft.value = props.sheet.grade.examNo ?? ''), { immediate: true })
 
-const urls = new Map<string, string>()
-const urlOf = (s: Scan) => urls.get(s.id) ?? (urls.set(s.id, URL.createObjectURL(s.view)), urls.get(s.id)!)
-onUnmounted(() => urls.forEach((u) => URL.revokeObjectURL(u)))
+const urlOf = useUrls()
+/** 多选题要选几个再确定，先记在这里 */
+const picked = ref<Record<string, string[]>>({})
+const toggle = (key: string, v: string) => (picked.value[key] = (picked.value[key] ?? []).includes(v) ? picked.value[key].filter((x) => x !== v) : [...(picked.value[key] ?? []), v].sort())
 
 function around(rects: Rect[], dx: number, dy: number, left = dx): Rect {
   const x = Math.min(...rects.map((r) => r.x)) - left
@@ -27,33 +29,25 @@ function around(rects: Rect[], dx: number, dy: number, left = dx): Rect {
   return { x, y, w: Math.max(...rects.map((r) => r.x + r.w)) + dx - x, h: Math.max(...rects.map((r) => r.y + r.h)) + dy - y }
 }
 
-/** 待复核项的截图范围和可选结论 */
-function review(p: Pending): { area: Rect; choices: { value: string; text: string }[] } {
+/** 待复核项的截图范围和可选结论；many 表示可以选多个 */
+function review(p: Pending): { area: Rect; many?: boolean; choices: { value: string; text: string }[] } {
+  if (p.key === 'absent') return { area: around([template.value.absent!], 6, 3, 38), choices: [{ value: '1', text: '缺考' }, { value: '0', text: '没有缺考' }] }
   const no = Number(p.key.slice(1))
   const q = template.value.objective.find((o) => o.no === no)
-  if (q) return { area: around(q.options, 4, 2.2, 10), choices: [...q.options.map((o) => ({ value: o.value, text: o.value })), { value: '', text: '未作答，计 0 分' }] }
+  if (q) return { area: around(q.options, 4, 2.2, 10), many: q.type === 'multiple', choices: [...q.options.map((o) => ({ value: o.value, text: o.value })), { value: '', text: '未作答，计 0 分' }] }
   const s = template.value.subjective.find((o) => o.no === no)!
-  return { area: around([s.bar], 5, 7), choices: Array.from({ length: s.score + 1 }, (_, i) => ({ value: String(i), text: String(i) })) }
+  return { area: around([s.bar!], 5, 7), choices: Array.from({ length: s.score + 1 }, (_, i) => ({ value: String(i), text: String(i) })) }
 }
 const examArea = computed(() => around(template.value.examNo.digits.flatMap((d) => [d.write, ...d.options]), 3, 0.4))
 const pending = computed(() => props.sheet.grade.pending.filter((p) => p.key !== 'exam').map((p) => ({ ...p, ...review(p), scan: props.sheet.pages[p.page - 1][0] })))
 
 /** 人工改过的项目，可以撤销 */
 const manual = computed(() =>
-  props.sheet.pages.flatMap(([s]) =>
-    Object.entries(s?.resolved ?? {}).map(([key, r]) => ({ scan: s, key, text: key === 'exam' ? `考号改为 ${r.value}` : `第 ${key.slice(1)} 题：${r.value === '' ? '未作答' : /^\d/.test(r.value) ? `${r.value} 分` : r.value}` })),
-  ),
+  props.sheet.pages.flatMap(([s]) => Object.entries(s?.resolved ?? {}).map(([key, r]) => ({ key, text: `${nameOfKey(key)}：${describe(key, r.value)}` }))),
 )
 
-function decide(scan: Scan, key: string, value: string) {
-  emit('resolve', scan, { ...scan.resolved, [key]: { value, at: Date.now() } })
-}
-function undo(scan: Scan, key: string) {
-  const { [key]: _, ...rest } = scan.resolved
-  emit('resolve', scan, rest)
-}
 function saveExam() {
-  if (front.value && examDraft.value !== props.sheet.grade.examNo) decide(front.value, 'exam', examDraft.value)
+  if (front.value && examDraft.value !== props.sheet.grade.examNo) emit('resolve', 'exam', examDraft.value, '改考号')
 }
 function keepOnly(page: Scan[], keep: Scan) {
   if (confirm('只保留这张，删除这一页的其他图？')) page.filter((s) => s !== keep).forEach((s) => emit('remove', s))
@@ -68,18 +62,18 @@ function marks(page: number): { rect: Rect; todo: boolean }[] {
   const out: { rect: Rect; todo: boolean }[] = []
   if (page === 1) {
     if (open.has('exam')) out.push({ rect: examArea.value, todo: true })
+    if (t.absent && (grade.absent || open.has('absent'))) out.push({ rect: t.absent, todo: open.has('absent') })
     t.examNo.digits.forEach((d, i) => {
       const v = scan.reading.examNo?.digits[i]
       if (v != null) out.push({ rect: d.options[v], todo: false })
     })
     t.objective.forEach((q, i) => {
       if (open.has(`q${q.no}`)) out.push({ rect: around(q.options, 1, 0.8), todo: true })
-      const o = q.options.find((x) => x.value === grade.objective[i].value)
-      if (o) out.push({ rect: o, todo: false })
+      for (const c of grade.objective[i].value ?? '') out.push({ rect: q.options.find((x) => x.value === c)!, todo: false })
     })
   }
   t.subjective.forEach((q, i) => {
-    if (q.bar.page !== page) return
+    if (q.page !== page || !q.bar) return
     if (open.has(`q${q.no}`)) out.push({ rect: q.bar, todo: true })
     const c = q.bar.cells.find((x) => x.value !== null && x.value === grade.subjective[i].score)
     if (c) out.push({ rect: c, todo: false })
@@ -88,12 +82,17 @@ function marks(page: number): { rect: Rect; todo: boolean }[] {
 }
 
 const answers = computed(() =>
-  template.value.subjective.map((q, i) => ({
-    no: q.no,
-    full: q.score,
-    score: props.sheet.grade.subjective[i].score,
-    parts: q.regions.map((r) => ({ page: r.page, area: r, scan: props.sheet.pages[r.page - 1][0] as Scan | undefined })),
-  })),
+  template.value.subjective.filter((q) => q.no === q.task).map((q) => {
+    const group = template.value.subjective.filter((x) => x.task === q.task)
+    const scores = props.sheet.grade.subjective.filter((x) => group.some((g) => g.no === x.no)).map((x) => x.score)
+    return {
+      no: q.no,
+      name: group.length > 1 ? `第 ${q.no}–${group[group.length - 1].no} 题` : `第 ${q.no} 题`,
+      full: group.reduce((s, x) => s + x.score, 0),
+      score: scores.some((v) => v === null) ? null : scores.reduce<number>((s, v) => s + v!, 0),
+      parts: q.regions.map((r) => ({ page: r.page, area: r, scan: props.sheet.pages[r.page - 1][0] as Scan | undefined })),
+    }
+  }),
 )
 </script>
 
@@ -102,7 +101,7 @@ const answers = computed(() =>
     <div class="bar">
       <button type="button" @click="emit('close')">返回列表</button>
       <h2>编号 {{ copyText(sheet.copy) }}</h2>
-      <span>{{ sheet.todo.length ? sheet.todo.join('，') : sheet.total === null ? '答案没录全，还不能算总分' : `总分 ${sheet.total}` }}</span>
+      <span>{{ sheet.total === null ? statusOf(sheet) : `总分 ${sheet.total}` }}</span>
       <button v-if="hasNext" type="button" class="primary" @click="emit('next')">下一份待处理</button>
     </div>
 
@@ -135,19 +134,24 @@ const answers = computed(() =>
           <h3>{{ p.label }} <small>{{ p.reason }}</small></h3>
           <Crop :url="urlOf(p.scan)" :area="p.area" :label="`${p.label}截图`" />
           <div class="choices" role="group" :aria-label="`${p.label}的结论`">
-            <button v-for="c in p.choices" :key="c.value" type="button" @click="decide(p.scan, p.key, c.value)">{{ c.text }}</button>
+            <template v-if="p.many">
+              <button v-for="c in p.choices.slice(0, -1)" :key="c.value" type="button" :aria-pressed="picked[p.key]?.includes(c.value) ?? false" @click="toggle(p.key, c.value)">{{ c.text }}</button>
+              <button type="button" class="primary" :disabled="!picked[p.key]?.length" @click="emit('resolve', p.key, picked[p.key].join(''), `复核：${p.reason}`)">确定</button>
+              <button type="button" @click="emit('resolve', p.key, '', `复核：${p.reason}`)">未作答，计 0 分</button>
+            </template>
+            <template v-else><button v-for="c in p.choices" :key="c.value" type="button" @click="emit('resolve', p.key, c.value, `复核：${p.reason}`)">{{ c.text }}</button></template>
           </div>
         </article>
 
         <article v-if="manual.length">
           <h3>人工改过</h3>
-          <p v-for="m in manual" :key="m.key">{{ m.text }} <button type="button" class="link" @click="undo(m.scan, m.key)">撤销</button></p>
+          <p v-for="m in manual" :key="m.key">{{ m.text }} <button type="button" class="link" @click="emit('resolve', m.key, null, '撤销')">撤销</button></p>
         </article>
 
         <article v-for="a in answers" :key="a.no">
-          <h3>第 {{ a.no }} 题 <small>{{ a.score === null ? '未定' : `${a.score} 分` }}，满分 {{ a.full }}</small></h3>
+          <h3>{{ a.name }} <small>{{ a.score === null ? '未定' : `${a.score} 分` }}，满分 {{ a.full }}</small></h3>
           <template v-for="(part, i) in a.parts" :key="i">
-            <Crop v-if="part.scan" :url="urlOf(part.scan)" :area="part.area" :label="`第 ${a.no} 题作答，第 ${part.page} 页`" />
+            <Crop v-if="part.scan" :url="urlOf(part.scan)" :area="part.area" :label="`${a.name}作答，第 ${part.page} 页`" />
             <p v-else class="hint">缺第 {{ part.page }} 页</p>
           </template>
         </article>

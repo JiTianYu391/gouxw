@@ -1,5 +1,6 @@
 import type { Card, Scan } from '../store'
 import { findConflicts, type Grade, gradeSheet, type Resolved } from './grade'
+import type { Mark } from './marks'
 
 /** 同一份号的正反面合成一份答卷 */
 export interface Sheet {
@@ -8,12 +9,15 @@ export interface Sheet {
   pages: Scan[][]
   grade: Grade
   conflict: boolean
-  /** 还需要人处理的事，空数组表示已完成 */
+  /** 识别上还需要人处理的事，空数组表示已完成 */
   todo: string[]
+  /** 还没定分的屏幕阅卷项数，按是否等仲裁分开 */
+  unmarked: number
+  judging: number
   total: number | null
 }
 
-export function buildSheets(card: Card, scans: Scan[]): Sheet[] {
+export function buildSheets(card: Card, scans: Scan[], marks: Mark[]): Sheet[] {
   const template = card.template!
   const byCopy = new Map<number, Scan[][]>()
   for (const s of scans) {
@@ -22,7 +26,7 @@ export function buildSheets(card: Card, scans: Scan[]): Sheet[] {
   }
   const sheets = [...byCopy].map(([copy, pages]) => {
     const resolved: Resolved = Object.assign({}, ...pages.map((p) => p[0]?.resolved))
-    return { copy, pages, grade: gradeSheet(template, card.answers, pages.map((p) => p[0]?.reading), resolved) }
+    return { copy, pages, grade: gradeSheet(template, card.answers, pages.map((p) => p[0]?.reading), resolved, card.rules, marks.filter((m) => m.copy === copy)) }
   })
   const conflicts = findConflicts(sheets.map((s) => ({ id: String(s.copy), examNo: s.grade.examNo })))
   return sheets
@@ -35,7 +39,18 @@ export function buildSheets(card: Card, scans: Scan[]): Sheet[] {
         ...(conflict ? ['考号重复'] : []),
         ...(grade.pending.length ? [`${grade.pending.length} 处待复核`] : []),
       ]
-      return { ...s, conflict, todo, total: todo.length ? null : grade.total }
+      // 人工改过分的不用再阅
+      const open = grade.absent ? [] : grade.tasks.filter((k) => k.result.state !== 'done' && grade.subjective.some((q, i) => q.score === null && template.subjective[i].task === k.task))
+      const judging = open.filter((k) => k.result.state === 'judge').length
+      return { ...s, conflict, todo, unmarked: open.length - judging, judging, total: todo.length ? null : grade.total }
     })
     .sort((a, b) => a.copy - b.copy)
+}
+
+/** 一份答卷当前的状态，用于列表 */
+export function statusOf(s: Sheet): string {
+  const parts = [...s.todo, ...(s.unmarked ? [`${s.unmarked} 题待阅`] : []), ...(s.judging ? [`${s.judging} 题待仲裁`] : [])]
+  if (parts.length) return parts.join('，')
+  if (s.grade.absent) return '缺考'
+  return s.total === null ? '答案没录全' : '完成'
 }

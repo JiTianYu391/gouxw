@@ -22,6 +22,26 @@ def gb2312():
     return s
 
 
+def lower_punctuation(font):
+    """这套字体的顿号和句号画在字格中央，按大陆印刷习惯移到左下角"""
+    cmap, glyf = font.getBestCmap(), font["glyf"]
+    for ch, x, y in (("、", 120, -50), ("。", 120, -20)):
+        name = cmap.get(ord(ch))
+        if name:
+            g = glyf[name]
+            g.coordinates.translate((x - g.xMin, y - g.yMin))
+            g.recalcBounds(glyf)
+            font["hmtx"][name] = (font["hmtx"][name][0], g.xMin)
+
+
+def add_aliases(font):
+    """Python 的 GB2312 表把破折号和间隔号对应到另外两个码位，键盘打出来的是下面这两个"""
+    for typed, listed in ((0x2014, 0x2015), (0x00B7, 0x30FB)):
+        for table in font["cmap"].tables:
+            if table.isUnicode() and listed in table.cmap:
+                table.cmap.setdefault(typed, table.cmap[listed])
+
+
 def write(font, chars, family, path):
     opt = subset.Options()
     opt.layout_features = []
@@ -31,6 +51,8 @@ def write(font, chars, family, path):
     s = subset.Subsetter(opt)
     s.populate(unicodes=chars)
     s.subset(font)
+    lower_punctuation(font)
+    add_aliases(font)
     ps = family.replace(" ", "")
     for nid, val in ((1, family), (2, "Regular"), (4, family), (6, ps)):
         font["name"].setName(val, nid, 3, 1, 0x409)

@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { copyText, MAX_COPY } from '../sheet/code'
 import { loadFont } from '../sheet/fonts'
 import { layoutSheet, totalScore } from '../sheet/layout'
-import type { SheetLayout } from '../sheet/types'
+import type { SheetLayout, StyleId } from '../sheet/types'
+import { saveFile } from '../exam'
 import { type Card, cardFromTemplate, countScans, createCard, issueCopies, listCards, removeCard, saveCard } from '../store'
 import SheetForm from './SheetForm.vue'
 import SheetPreview from './SheetPreview.vue'
@@ -39,7 +40,7 @@ const range = computed(() => {
 onMounted(async () => {
   await guard(async () => {
     cards.value = await listCards()
-    if (!cards.value.length) await add()
+    if (!cards.value.length) await add('monthly')
     else currentId.value = cards.value[0].id
   })
   ready.value = true
@@ -54,7 +55,7 @@ async function guard(run: () => Promise<void>) {
   }
 }
 
-async function add(from?: Card) {
+async function add(from: Card | StyleId) {
   await show(createCard(from))
 }
 
@@ -87,14 +88,7 @@ watch(
   },
 )
 
-function save(name: string, type: string, data: BlobPart) {
-  const url = URL.createObjectURL(new Blob([data], { type }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name.replace(/[\\/:*?"<>|]/g, '_')
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
-}
+const save = (name: string, type: string, data: BlobPart) => saveFile(name, new Blob([data], { type }))
 
 async function lock(c: Card, layout: SheetLayout) {
   if (c.lockedAt) return
@@ -136,7 +130,7 @@ async function exportCard(kind: 'pdf' | 'json') {
 
 async function remove(c: Card) {
   const n = await countScans(c.id)
-  const notes = [n && `已识别的 ${n} 页答卷会一起删除。`, c.lockedAt && '印出的答题卡将无法识别，除非另存了坐标模板。']
+  const notes = [n && `已识别的 ${n} 页答卷和评分会一起删除。`, c.lockedAt && '印出的答题卡将无法识别，除非另存了坐标模板。']
   if (!confirm(`删除“${c.spec.title}”（${c.id}）？${notes.filter(Boolean).join('')}`)) return
   await guard(async () => {
     await removeCard(c.id)
@@ -152,7 +146,8 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
 <template>
   <main v-if="ready" class="cards">
     <nav class="side" aria-label="答题卡列表">
-      <button type="button" class="primary" @click="guard(() => add())">新建答题卡</button>
+      <button type="button" class="primary" @click="guard(() => add('monthly'))">新建月考版</button>
+      <button type="button" class="primary" @click="guard(() => add('unified'))">新建统考版</button>
       <ul>
         <li v-for="c in cards" :key="c.id" :class="{ on: c.id === currentId }">
           <button type="button" class="item" :aria-current="c.id === currentId" @click="currentId = c.id">
@@ -172,7 +167,7 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
         <p v-if="card.imported" class="lock">从坐标模板导入，只用于识别。要再印，请到原来的设备上下载，避免编号重复。</p>
         <p v-else-if="locked" class="lock">
           {{ time(card.lockedAt!) }} 已下载，结构已锁定。要修改请复制为新卡。
-          <button type="button" @click="guard(() => add(card))">复制为新卡</button>
+          <button type="button" @click="guard(() => add(card!))">复制为新卡</button>
         </p>
         <SheetForm v-model="card.spec" :locked="locked" />
       </div>
@@ -191,7 +186,7 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
     </template>
     <div v-else>
       <p v-if="message" class="error" role="alert">{{ message }}</p>
-      <p class="empty">还没有答题卡，点“新建答题卡”开始。</p>
+      <p class="empty">还没有答题卡，点左边的“新建”开始。</p>
     </div>
   </main>
 

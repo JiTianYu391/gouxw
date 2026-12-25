@@ -23,6 +23,12 @@ def dark(r, inset=0.0):
     return float((g[y0:y1, x0:x1] < 128).mean())
 
 
+def upright(x, y, h):
+    """x 附近最黑的一列有多少是线；细线会跨在两列像素上，所以门槛放宽到 170"""
+    c = round(x * D)
+    return max(float((g[round(y * D):round((y + h) * D), i] < 170).mean()) for i in range(c - 2, c + 3))
+
+
 def check(ok, what):
     if not ok:
         fails.append(what)
@@ -33,6 +39,8 @@ texts = []
 for page, g in zip(t["pages"], images):
     for m in page["locators"]:
         check(dark(m, .15) > .99, f"第 {page['no']} 页定位块 {m['id']}")
+    for i, m in enumerate(page["markers"]):
+        check(dark(m, .15) > .99, f"第 {page['no']} 页左侧第 {i + 1} 个竖条")
     q = page["qr"]
     pad = q["w"] * .13
     x0, y0, x1, y1 = (round(v * D) for v in (q["x"] - pad, q["y"] - pad, q["x"] + q["w"] + pad, q["y"] + q["h"] + pad))
@@ -51,22 +59,40 @@ options = 0
 for item in t["objective"]:
     for o in item["options"]:
         options += 1
-        edge = dark({"x": o["x"] - .1, "y": o["y"] - .1, "w": o["w"] + .2, "h": .2})
+        if t["bubble"] == "box":
+            edge = dark({"x": o["x"] - .1, "y": o["y"] - .1, "w": o["w"] + .2, "h": .2})
+        else:  # 方括号只有左右两竖
+            edge = min(upright(x, o["y"], o["h"]) for x in (o["x"], o["x"] + o["w"]))
         check(edge > .8 and dark(o, .3) < .2, f"第 {item['no']} 题 {o['value']}")
-cells = 0
+if t["absent"]:
+    a = t["absent"]
+    check(dark({"x": a["x"] - .1, "y": a["y"] - .1, "w": a["w"] + .2, "h": .2}) > .8 and dark(a, .3) == 0, "缺考标记框")
+cells = blanks = 0
 for item in t["subjective"]:
-    g = images[item["bar"]["page"] - 1]
+    g = images[item["page"] - 1]
+    if item["cell"]:  # 横线在格子下沿往上 3 mm
+        blanks += 1
+        c = item["cell"]
+        base = c["y"] + c["h"] - 3
+        check(dark({"x": c["x"] + 10, "y": base - .1, "w": c["w"] - 13, "h": .2}) > .8, f"第 {item['no']} 题横线")
+        check(dark({"x": c["x"] + 10, "y": base - 8, "w": c["w"] - 13, "h": 7.5}) == 0, f"第 {item['no']} 题作答处不是空白")
+    if not item["bar"]:
+        continue
     for m in item["bar"]["markers"]:
         check(dark(m, .15) > .99, f"第 {item['no']} 题侧边小块")
     for c in item["bar"]["cells"]:
         cells += 1
         check((dark(c, .4) > 0) == (c["value"] is not None), f"第 {item['no']} 题打分格 {c['value']}")
 
+if out and t["bubble"] == "bracket":
+    crops = (("42-统考版-准考证号区", 0, (118, 40, 192, 105)), ("43-统考版-选择题区", 0, (10, 104, 201, 236)), ("44-统考版-注意事项和缺考标记", 0, (12, 36, 118, 98)), ("45-统考版-填空和简答", 1, (10, 18, 201, 134)))
+elif out:
+    crops = (("12-准考证号区", 0, (118, 15, 192, 83)), ("13-客观题区", 0, (10, 82, 201, 154)), ("14-打分条-31题", 0, (7, 153, 204, 178)), ("15-正面页眉", 0, (0, 0, 210, 84)), ("16-反面页脚", 1, (100, 262, 210, 297)), ("17-打分条-33题", 1, (7, 70, 204, 92)))
 if out:
-    for name, n, box in (("12-准考证号区", 0, (118, 15, 192, 83)), ("13-客观题区", 0, (10, 82, 201, 154)), ("14-打分条-31题", 0, (7, 153, 204, 178)), ("15-正面页眉", 0, (0, 0, 210, 84)), ("16-反面页脚", 1, (100, 262, 210, 297)), ("17-打分条-33题", 1, (7, 70, 204, 92))):
+    for name, n, box in crops:
         a, b, c, d = (round(v * D) for v in box)
         cv2.imwrite(f"{out}/{name}.png", images[n][b:d, a:c])
-print(f"二维码 {'、'.join(texts)}；考号填涂位 {bubbles}，选项框 {options}，打分格 {cells}；不符 {len(fails)} 项")
+print(f"二维码 {'、'.join(texts)}；考号填涂位 {bubbles}，选项框 {options}，打分格 {cells}，填空 {blanks}；不符 {len(fails)} 项")
 for f in fails:
     print("  ", f)
 sys.exit(1 if fails else 0)

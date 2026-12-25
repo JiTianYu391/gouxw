@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gradeSheet, parseAnswers } from '../src/scan/grade'
+import { gradeSheet } from '../src/scan/grade'
 import { judgeMarks, recognizePage } from '../src/scan/recognize'
 import { CHOSEN, cv, ID, image, KEY, read, recognize, scan, stroke, t } from './student'
 
@@ -61,16 +61,12 @@ describe('复核和算分', () => {
     expect(g.total).toBeNull()
   })
 
-  it('答案文本解析', () => {
-    expect(parseAnswers('1-5 dbadc 6. B，7. A', 7, 4)).toEqual({ answers: ['D', 'B', 'A', 'D', 'C', 'B', 'A'], error: null })
-    expect(parseAnswers('ABE', 3, 4).error).toContain('E')
-    expect(parseAnswers('ABCD', 3, 4).error).toContain('多出 1 个')
-  })
-
   it('墨量判定', () => {
     expect(judgeMarks([0, 0.7, 0.01, 0])).toEqual({ marked: [1], issue: null })
     expect(judgeMarks([0.02, 0.05, 0.01, 0]).issue).toBe('blank')
     expect(judgeMarks([0.6, 0.7, 0, 0]).issue).toBe('multiple')
     expect(judgeMarks([0.25, 0.7, 0, 0]).issue).toBe('unclear')
+    expect(judgeMarks([0.6, 0.7, 0, 0], true)).toEqual({ marked: [0, 1], issue: null })
+    expect(judgeMarks([0.6, 0.7, 0.2, 0], true).issue).toBe('unclear')
   })
 })

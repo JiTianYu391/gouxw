@@ -50,13 +50,13 @@ describe('拿不准的进人工复核，不判零', () => {
   })
 
   it('打分条里涂抹成一团', () => {
-    const c = t.subjective[0].bar.cells.find((x) => x.value === 4)!
+    const c = t.subjective[0].bar!.cells.find((x) => x.value === 4)!
     const reading = read({ scores: [-1, 9, 12, 10], extra: (p) => p.line(c.x + c.w / 2, c.y - 1, c.x + c.w / 2, c.y + 6, 3.5, RED) }, [1])
     expect(reading.subjective[0]).toMatchObject({ score: null, issue: 'unclear' })
   })
 
   it('打分条上的黑色字迹不当成打分', () => {
-    const { bar } = t.subjective[2]
+    const bar = t.subjective[2].bar!
     const reading = read({ extra: (p) => p.line(bar.x + 60, bar.y - 5, bar.x + 62, bar.y + 9, 0.6, [20, 20, 20]) }, [2])
     expect(reading.subjective[0].score).toBe(12)
   })

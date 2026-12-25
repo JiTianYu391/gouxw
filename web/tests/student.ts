@@ -19,7 +19,7 @@ export const RED: [number, number, number] = [205, 40, 45]
 
 export const option = (no: number, v: string) => t.objective[no - 1].options.find((o) => o.value === v)!
 export const stroke = (p: Paper, i: number, score: number | null, dx = 0, slant = 0.8) => {
-  const { bar } = t.subjective[i]
+  const bar = t.subjective[i].bar!
   const c = score === null ? bar.cells[21] : bar.cells.find((x) => x.value === score)!
   const x = c.x + c.w / 2 + dx
   p.line(x + slant, bar.y - 4, x - slant, bar.y + bar.h + 3, 0.45, RED)
@@ -27,7 +27,7 @@ export const stroke = (p: Paper, i: number, score: number | null, dx = 0, slant 
 export const exam = (p: Paper, no: string) => [...no].forEach((ch, d) => p.fill(t.examNo.digits[d].options[Number(ch)]))
 
 /** 哪一页有哪些解答题 */
-export const pageOf = (i: number) => t.subjective[i].bar.page
+export const pageOf = (i: number) => t.subjective[i].page
 
 interface Sheet { no?: string; chosen?: string[]; scores?: number[]; extra?: (p: Paper, page: number) => void; distort?: Distort }
 export function image(page: number, { no = '0826', chosen = CHOSEN, scores = SCORES, extra, distort }: Sheet = {}) {

@@ -1,23 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
+import { useExam } from '../exam'
 import { recognizeInWorker } from '../scan/engine'
-import { parseAnswers, type Resolved } from '../scan/grade'
+import { formatAnswers, parseAnswers } from '../scan/grade'
 import { loadPages } from '../scan/load'
 import type { Options } from '../scan/recognize'
-import { buildSheets, type Sheet } from '../scan/sheets'
+import { statusOf } from '../scan/sheets'
 import { FAILURE_TEXT } from '../scan/types'
+import { currentCard, progress, received, signature } from '../session'
 import { copyText } from '../sheet/code'
-import { addFailed, addScan, type Card, type Failed, listCards, listFailed, listScans, removeFailed, removeScan, saveCard, saveResolved, type Scan } from '../store'
+import { addFailed, addLog, addScan, type Failed, listFailed, removeFailed, removeScan, saveCard, type Scan } from '../store'
 import SheetDetail from './SheetDetail.vue'
 
-const cards = ref<Card[]>([])
-const currentId = ref('')
-const scans = shallowRef<Scan[]>([])
+const { cards, card, sheets, questions, ready, message, guard, reload, load, decide } = useExam()
 const failed = shallowRef<Failed[]>([])
 const openCopy = ref<number | null>(null)
-const ready = ref(false)
-const message = ref('')
-const progress = ref<{ done: number; total: number; ok: number; bad: number } | null>(null)
 const summary = ref('')
 /** 刚拍的这一张的结果 */
 const shot = ref<{ ok: boolean; text: string } | null>(null)
@@ -25,30 +22,45 @@ const dragging = ref(false)
 /** 手动指定失败页是哪一份 */
 const assign = ref<{ id: string; copy: number; page: number } | null>(null)
 
-const card = computed(() => cards.value.find((c) => c.id === currentId.value))
-const sheets = computed<Sheet[]>(() => (card.value ? buildSheets(card.value, scans.value) : []))
 const open = computed(() => sheets.value.find((s) => s.copy === openCopy.value))
 const todo = computed(() => sheets.value.filter((s) => s.todo.length))
 const next = computed(() => todo.value.find((s) => s.copy !== openCopy.value))
 const answered = computed(() => card.value?.answers.filter(Boolean).length ?? 0)
-const subjective = computed(() => card.value?.template?.subjective ?? [])
+const unmarked = computed(() => sheets.value.some((s) => s.unmarked || s.judging))
+/** 表格里解答题一题一列，填空题一组一列 */
+const columns = computed(() => {
+  const t = card.value?.template
+  if (!t) return []
+  return t.subjective.filter((q) => q.no === q.task).map((q) => {
+    const nos = t.subjective.filter((x) => x.task === q.task).map((x) => x.no)
+    return { task: q.task, name: nos.length > 1 ? `${nos[0]}–${nos[nos.length - 1]} 题` : `${q.no} 题`, nos }
+  })
+})
+const columnScore = (s: (typeof sheets.value)[number], nos: number[]) => {
+  const list = s.grade.subjective.filter((q) => nos.includes(q.no)).map((q) => q.score)
+  return list.some((v) => v === null) ? '—' : list.reduce<number>((a, v) => a + v!, 0)
+}
 
 const answerText = ref('')
 const answerError = ref('')
-const formatAnswers = (a: string[]) => a.map((v, i) => (i % 5 === 0 ? `${i ? '  ' : ''}${i + 1}.\u00a0` : '') + (v || '_')).join('')
+const answerHint = computed(() => (questions.value.some((q) => q.type === 'multiple') ? '例如 1-5 DBADC 16 ACD 17 AB，多选每题隔开写' : '例如 1-5 DBADC 6-10 BABDA'))
+const showAnswers = () => (answerText.value = card.value ? formatAnswers(card.value.answers, questions.value) : '')
 
-onMounted(() =>
-  guard(async () => {
-    cards.value = (await listCards()).filter((c) => c.lockedAt && c.template)
-    currentId.value = cards.value[0]?.id ?? ''
+// 切到别的页时本页保留着，识别不中断；切回来重新取数据
+let visible = true
+onDeactivated(() => (visible = false))
+onActivated(() => {
+  visible = true
+  return guard(async () => {
     failed.value = await listFailed()
-    ready.value = true
-  }),
-)
-watch(currentId, async () => {
+    await load()
+    if (!answerError.value) showAnswers()
+  })
+})
+watch(currentCard, async () => {
   openCopy.value = null
   answerError.value = ''
-  answerText.value = answered.value ? formatAnswers(card.value!.answers) : ''
+  showAnswers()
   await reload()
 })
 
@@ -59,29 +71,24 @@ watch(openCopy, async (now, before) => {
   else if (before !== null) document.getElementById(`sheet-${before}`)?.scrollIntoView({ block: 'center' })
 })
 
-async function guard(run: () => Promise<void>) {
-  message.value = ''
-  try {
-    await run()
-  } catch (e) {
-    message.value = (e as Error).message
-  }
-}
-async function reload() {
-  scans.value = currentId.value ? await listScans(currentId.value) : []
-}
-
 async function saveAnswers() {
   const c = card.value
   if (!c) return
-  const { count, options } = c.spec.objective
-  const { answers, error } = parseAnswers(answerText.value, count, options)
+  const { answers, error } = parseAnswers(answerText.value, questions.value)
   answerError.value = error ?? ''
   if (error) return
+  const old = questions.value.map((_, i) => c.answers[i] ?? '')
+  const diff = questions.value.map((q, i) => ({ no: q.no, from: old[i], to: answers[i] })).filter((d) => d.from !== d.to)
+  if (!diff.length) return void showAnswers()
   await guard(async () => {
     c.answers = answers.some(Boolean) ? answers : []
     await saveCard(c)
-    if (c.answers.length) answerText.value = formatAnswers(c.answers)
+    // 第一次录入不算改分；之后再改会影响全部答卷，要留记录
+    if (old.some(Boolean)) {
+      const list = (f: 'from' | 'to') => (diff.length > 10 ? `${diff.length} 题` : diff.map((d) => `${d.no}.${d[f] || '空'}`).join(' '))
+      await addLog({ cardId: c.id, copy: 0, by: signature(), item: '标准答案', from: list('from'), to: list('to'), reason: '修改答案' })
+    }
+    showAnswers()
   })
 }
 
@@ -137,10 +144,11 @@ async function upload(files: File[], photo = false) {
   }
   progress.value = null
   failed.value = await listFailed()
-  // 上传的全是另一张卡的答卷时，切过去
+  // 上传的全是另一张卡的答卷时，切过去；人已经在别的页忙着，就不打扰
   const best = [...seen].sort((a, b) => b[1] - a[1])[0]?.[0]
-  if (best && !seen.has(currentId.value)) currentId.value = best
+  if (best && visible && !seen.has(currentCard.value)) currentCard.value = best
   else await reload()
+  received.value++
   if (photo && last) {
     shot.value = isScan(last)
       ? { ok: true, text: `编号 ${copyText(last.copy)} 第 ${last.page} 页已识别${last.reading.examNo?.value ? `，考号 ${last.reading.examNo.value}` : ''}` }
@@ -169,7 +177,7 @@ async function retry(f: Failed, options: Options = {}) {
     await removeFailed(f.id)
     assign.value = null
     if (isScan(r)) {
-      if (r.cardId !== currentId.value) currentId.value = r.cardId
+      if (r.cardId !== currentCard.value) currentCard.value = r.cardId
       else await reload()
       summary.value = `${f.fileName} 已识别为编号 ${copyText(r.copy)} 第 ${r.page} 页。`
     } else summary.value = `${f.fileName} 仍然失败：${explain(r)}`
@@ -182,11 +190,8 @@ async function discard(f: Failed) {
   failed.value = await listFailed()
 }
 
-async function resolve(scan: Scan, resolved: Resolved) {
-  await guard(async () => {
-    await saveResolved(scan.id, resolved)
-    await reload()
-  })
+async function resolve(key: string, value: string | null, reason: string) {
+  await guard(() => decide(open.value!, key, value, reason))
 }
 async function removePage(scan: Scan) {
   await guard(async () => {
@@ -203,10 +208,10 @@ async function removePage(scan: Scan) {
       <p v-if="!cards.length" class="hint">还没有可识别的答题卡。先到“答题卡”页下载一次 PDF，或导入坐标模板。</p>
       <template v-else>
         <label>答题卡
-          <select v-model="currentId" name="card"><option v-for="c in cards" :key="c.id" :value="c.id">{{ c.spec.title }}（{{ c.id }}）</option></select>
+          <select v-model="currentCard" name="card"><option v-for="c in cards" :key="c.id" :value="c.id">{{ c.spec.title }}（{{ c.id }}）</option></select>
         </label>
-        <label v-if="card?.spec.objective.count">单选答案（已录 {{ answered }} / {{ card.spec.objective.count }}）
-          <textarea v-model="answerText" name="answers" rows="5" placeholder="例如 1-5 DBADC 6-10 BABDA" @change="saveAnswers" />
+        <label v-if="questions.length">选择题答案（已录 {{ answered }} / {{ questions.length }}）
+          <textarea v-model="answerText" name="answers" rows="5" :placeholder="answerHint" @change="saveAnswers" />
         </label>
         <p v-if="answerError" class="error" role="alert">{{ answerError }}</p>
 
@@ -233,7 +238,7 @@ async function removePage(scan: Scan) {
         <ul>
           <li v-for="f in failed" :key="f.id">
             <p><strong>{{ f.fileName }}</strong>{{ explain(f) }}</p>
-            <form v-if="assign?.id === f.id" class="inline" @submit.prevent="retry(f, { code: { cardId: currentId, copy: assign.copy, page: assign.page } })">
+            <form v-if="assign?.id === f.id" class="inline" @submit.prevent="retry(f, { code: { cardId: currentCard, copy: assign.copy, page: assign.page } })">
               <label>编号<input v-model.number="assign.copy" type="number" min="1" :max="card?.imported ? 9999 : card?.issued" required /></label>
               <label>页码<select v-model.number="assign.page"><option v-for="p in card?.template?.pages" :key="p.no" :value="p.no">第 {{ p.no }} 页</option></select></label>
               <button type="submit" class="primary" :disabled="!!progress">识别</button>
@@ -252,20 +257,21 @@ async function removePage(scan: Scan) {
       <template v-else-if="sheets.length">
         <div class="bar">
           <h2>答卷（{{ sheets.length }} 份）</h2>
-          <span>{{ todo.length ? `${todo.length} 份待处理` : '全部识别完成' }}{{ card && answered < card.spec.objective.count ? '；单选答案没录全，还不能算分' : '' }}</span>
+          <span>{{ todo.length ? `${todo.length} 份待处理` : '全部识别完成' }}{{ answered < questions.length ? '；选择题答案没录全，还不能算分' : '' }}{{ unmarked ? '；还有题目待阅' : '' }}</span>
+          <a v-if="unmarked && !todo.length" class="button primary" href="#mark">去阅卷</a>
           <button v-if="todo.length" type="button" class="primary" @click="openCopy = todo[0].copy">处理下一份</button>
         </div>
         <div class="table">
           <table>
-            <thead><tr><th>编号</th><th>考号</th><th class="n">单选</th><th v-for="q in subjective" :key="q.no" class="n">{{ q.no }} 题</th><th class="n">总分</th><th>状态</th><th></th></tr></thead>
+            <thead><tr><th>编号</th><th>考号</th><th v-if="questions.length" class="n">选择题</th><th v-for="q in columns" :key="q.task" class="n">{{ q.name }}</th><th class="n">总分</th><th>状态</th><th></th></tr></thead>
             <tbody>
               <tr v-for="s in sheets" :id="`sheet-${s.copy}`" :key="s.copy" :class="{ todo: s.todo.length }">
                 <td>{{ copyText(s.copy) }}</td>
                 <td>{{ s.grade.examNo ?? '—' }}</td>
-                <td class="n">{{ s.grade.objectiveScore ?? '—' }}</td>
-                <td v-for="q in s.grade.subjective" :key="q.no" class="n">{{ q.score ?? '—' }}</td>
+                <td v-if="questions.length" class="n">{{ s.grade.objectiveScore ?? '—' }}</td>
+                <td v-for="q in columns" :key="q.task" class="n">{{ columnScore(s, q.nos) }}</td>
                 <td class="n"><strong>{{ s.total ?? '—' }}</strong></td>
-                <td>{{ s.todo.length ? s.todo.join('，') : '完成' }}</td>
+                <td>{{ statusOf(s) }}</td>
                 <td><button type="button" :aria-label="`查看编号 ${copyText(s.copy)}`" @click="openCopy = s.copy">{{ s.todo.length ? '处理' : '查看' }}</button></td>
               </tr>
             </tbody>

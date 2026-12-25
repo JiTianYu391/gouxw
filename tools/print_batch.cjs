@@ -1,13 +1,14 @@
 // 在真实页面上新建答题卡，下载多份 PDF 和坐标模板
-// 用法: node tools/print_batch.cjs <页面地址> <工作目录> <份数>
+// 用法: node tools/print_batch.cjs <页面地址> <工作目录> <份数> [monthly|unified]
 const { chromium } = require('playwright')
-const [url, work, copies] = process.argv.slice(2)
+const [url, work, copies, style = 'monthly'] = process.argv.slice(2)
 
 ;(async () => {
   const browser = await chromium.launch()
   const page = await browser.newPage({ acceptDownloads: true })
   page.setDefaultTimeout(15_000)
   await page.goto(url)
+  if (style === 'unified') await page.getByRole('button', { name: '新建统考版' }).click()
   const save = async (button, file) => {
     const [d] = await Promise.all([page.waitForEvent('download'), button.click()])
     await d.saveAs(`${work}/${file}`)

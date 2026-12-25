@@ -23,13 +23,24 @@ count = len(blanks) // 2
 T = json.load(open(template_path))
 D = 300 / 25.4
 FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../web/public/fonts/gx-song-base.ttf")
-KEY = list("DBADCBABDAABBACBDDBBDAABCDCBCB")
+BARS = any(q["bar"] for q in T["subjective"])
 SURNAME, GIVEN = "赵钱孙李周吴郑王冯陈", "甲乙丙丁戊己庚辛壬癸"
 DEPTS = ["管理部", "内核开发部", "自行车动作部", "软件部", "游戏部"]
 TEXT = "先确认需求再动手改代码提交前运行全部测试记录每一步的结果遇到问题及时沟通并写清楚复现方法"
 BAD = {"crop": "缺角", "fold": "折角", "defocus": "失焦", "motion": "手抖", "glare": "反光"}
 # 每份异常卡只放一种异常，真值为 review 的项目必须进人工复核
-ODD = ["blank", "double", "smudge", "two-lines", "no-line", "border", "digit", "outside"]
+ODD = ["blank", "double", "smudge", "two-lines", "no-line", "border", "digit", "outside"] if BARS else ["blank", "double", "smudge", "faint", "digit", "absent", "absent-answered"]
+
+
+def make_key():
+    if BARS:
+        return list("DBADCBABDAABBACBDDBBDAABCDCBCB")
+    rng = np.random.default_rng(1)
+    names = [[o["value"] for o in q["options"]] for q in T["objective"]]
+    return ["".join(sorted(rng.choice(n, int(rng.integers(2, len(n))), replace=False))) if q["type"] == "multiple" else str(rng.choice(n)) for q, n in zip(T["objective"], names)]
+
+
+KEY = make_key()
 
 
 def pencil(img, r, rng, dark, coverage=1.0):
@@ -76,16 +87,40 @@ def compose(i):
     rng = np.random.default_rng(seed + 1000 + i)
     pages = [cv2.imread(p) for p in blanks[2 * i:2 * i + 2]]
     front = pages[0]
-    odd = ODD[i - (count - len(ODD))] if i >= count - len(ODD) else None
+    odd = ODD[i - (count - len(ODD))] if i and i >= count - len(ODD) else None
     no = f"{int(rng.integers(1, 10000)):04d}" if i else "0826"
     truth = {"copy": first + i, "odd": odd, "exam": no}
-    chosen = [a if rng.random() < .85 else str(rng.choice([o for o in "ABCD" if o != a])) for a in KEY]
+
+    def choose(q, a):
+        """八成五答对；答错时单选换一个，多选少选一个或换一个"""
+        if rng.random() < .85:
+            return a
+        others = [o["value"] for o in q["options"] if o["value"] not in a]
+        if q["type"] == "single":
+            return str(rng.choice(others))
+        less = "".join(c for c in a if c != rng.choice(list(a)))
+        return less if less and (rng.random() < .5 or not others) else "".join(sorted(less + str(rng.choice(others))))
+
+    chosen = [choose(q, a) for q, a in zip(T["objective"], KEY)]
     scores = [int(rng.integers(0, q["score"] + 1)) for q in T["subjective"]]
-    if i == 0:  # 验收用例
+    if i == 0 and BARS:  # 验收用例
         chosen = [("C" if a == "A" else "A") if k + 1 in (12, 24, 30) else a for k, a in enumerate(KEY)]
         scores = [4, 9, 12, 10]
+    elif i == 0:  # 统考版：第 3、33 题错，第 16 题漏选，填空、简答和写作部分得分、满分、零分都有
+        chosen = list(KEY)
+        for k in (2, 32):
+            chosen[k] = next(o["value"] for o in T["objective"][k]["options"] if o["value"] != KEY[k])
+        chosen[15] = KEY[15][:-1]
+        scores = [2, 0, 2, 1, 2, 10, 0, 12]
     truth["objective"], truth["subjective"] = list(chosen), list(scores)
-    target = int(rng.integers(0, 30))
+    singles = [k for k, q in enumerate(T["objective"]) if q["type"] == "single" and len(q["options"]) > 2]
+    manies = [k for k, q in enumerate(T["objective"]) if q["type"] == "multiple" and len(chosen[k]) < len(q["options"])]
+    target = int(rng.choice(manies if odd == "faint" else singles))
+    if odd == "absent":
+        chosen, scores = [""] * len(chosen), []
+        truth["objective"], truth["subjective"] = [], []
+    if odd in ("absent", "absent-answered"):
+        truth["absent"] = True if odd == "absent" else "review"
 
     def shade():
         return float(rng.uniform(45, 105))
@@ -94,11 +129,15 @@ def compose(i):
         if odd == "blank" and k == target:
             truth["objective"][k] = "review"
             continue
-        pencil(front, next(o for o in q["options"] if o["value"] == chosen[k]), rng, shade())
-        if odd in ("double", "smudge") and k == target:
-            other = next(o for o in q["options"] if o["value"] != chosen[k])
+        for o in q["options"]:
+            if o["value"] in chosen[k]:
+                pencil(front, o, rng, shade())
+        if odd in ("double", "smudge", "faint") and k == target:
+            other = next(o for o in q["options"] if o["value"] not in chosen[k])
             pencil(front, other, rng, shade() if odd == "double" else 175)
             truth["objective"][k] = "review"
+    if odd in ("absent", "absent-answered"):
+        pencil(front, T["absent"], rng, shade())
     for k, d in enumerate(T["examNo"]["digits"]):
         if odd == "digit" and k == 2:
             truth["exam"] = "review"
@@ -106,7 +145,9 @@ def compose(i):
         pencil(front, d["options"][int(no[k])], rng, shade())
     for k, q in enumerate(T["subjective"]):
         bar = q["bar"]
-        img = pages[bar["page"] - 1]
+        if not bar:
+            continue
+        img = pages[q["page"] - 1]
         cell = next(c for c in bar["cells"] if c["value"] == scores[k])
         x = cell["x"] + cell["w"] / 2 + rng.uniform(-2, 2)
         if k == target % 4 and odd in ("two-lines", "no-line", "border", "outside"):
@@ -121,15 +162,27 @@ def compose(i):
                 other = next(c for c in bar["cells"] if c["value"] is not None and abs(c["value"] - scores[k]) == 2)
                 red_line(img, bar, other["x"] + other["w"] / 2, rng)
         red_line(img, bar, x, rng)
-    texts = [[(63, 38, SURNAME[i % 10] + GIVEN[i % 9] + GIVEN[(i * 3) % 10], 4.2, rng), (63, 47, DEPTS[i % 5], 4.2, rng), (63, 56.5, no, 4.2, rng)], []]
+    name = SURNAME[i % 10] + GIVEN[i % 9] + GIVEN[(i * 3) % 10]
+    spots = [(63, 38), (63, 47), (63, 56.5)] if BARS else [(28.5, 38.6), (73.5, 38.6), (28.5, 45.3)]
+    texts = [[(x, y, v, 4.2, rng) for (x, y), v in zip(spots, (name, DEPTS[i % 5], no))], []]
     texts[0] += [(d["write"]["x"] + 2.6, d["write"]["y"] + .3, no[k], 4.2, rng) for k, d in enumerate(T["examNo"]["digits"])]
-    for q in T["subjective"]:
+
+    def words(lo, hi):
+        s = int(rng.integers(0, 20))
+        return TEXT[s:s + int(rng.integers(lo, hi))]
+
+    for q in T["subjective"] if odd != "absent" else []:
+        if q["cell"]:  # 填空写在横线上
+            c = q["cell"]
+            texts[q["page"] - 1].append((c["x"] + 9, c["y"] + c["h"] - 8, words(3, 8), 4.3, rng))
+            continue
         for reg in q["regions"]:
-            for line in range(int(rng.integers(2, 5))):
-                y = reg["y"] + 12 + line * 7.5
+            pitch = 15.1 if q["kind"] == "essay" else 7.5
+            y = reg["y"] + (14.3 if q["kind"] == "essay" else 12)
+            for _ in range(int(rng.integers(2, 5))):
                 if y < reg["y"] + reg["h"] - 6:
-                    s = int(rng.integers(0, 20))
-                    texts[reg["page"] - 1].append((reg["x"] + 6, y, TEXT[s:s + int(rng.integers(12, 24))], 4.3, rng))
+                    texts[reg["page"] - 1].append((reg["x"] + 6, y, words(12, 24), 4.3, rng))
+                y += pitch
     return [write(p, t) for p, t in zip(pages, texts)], truth
 
 
@@ -238,5 +291,5 @@ if __name__ == "__main__":
         rest = p.map_async(bad_job, bads, chunksize=1)
         truths = p.map(job, range(count), chunksize=1)
         rest.get()
-    json.dump({"cardId": T["cardId"], "key": "".join(KEY), "sheets": truths}, open(f"{out}/truth.json", "w"), ensure_ascii=False, indent=1)
+    json.dump({"cardId": T["cardId"], "key": "".join(KEY) if BARS else " ".join(f"{q['no']} {a}" for q, a in zip(T["objective"], KEY)), "answers": KEY, "sheets": truths}, open(f"{out}/truth.json", "w"), ensure_ascii=False, indent=1)
     print(len(truths), "份答卷，每面扫描件和照片各一张；不合格照片", len(bads), "张")
