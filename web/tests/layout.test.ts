@@ -1,0 +1,108 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { newCardId, sampleSpec } from '../src/sheet/defaults'
+import { LayoutError, layoutSheet, validateSpec } from '../src/sheet/layout'
+import { MissingGlyphError, renderPdf } from '../src/sheet/pdf'
+import type { FontFile } from '../src/sheet/fonts'
+
+const ID = 'K7Q2M9XA'
+const load = async (id: FontFile) => {
+  const file = { base: 'gx-song-base', ext: 'gx-song-ext', serif: 'gx-serif' }[id]
+  return new Uint8Array(readFileSync(new URL(`../public/fonts/${file}.ttf`, import.meta.url)))
+}
+const near = (a: number, b: number, tol = 0.35) => expect(Math.abs(a - b), `${a} 与 ${b}`).toBeLessThanOrEqual(tol)
+
+describe('样张结构', () => {
+  const t = layoutSheet(ID, sampleSpec()).template
+
+  it('满分 100，题号 1 到 34', () => {
+    expect(t.totalScore).toBe(100)
+    expect(t.objective.map((q) => q.no)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1))
+    expect(t.subjective.map((q) => [q.no, q.score])).toEqual([[31, 8], [32, 10], [33, 12], [34, 10]])
+  })
+
+  it('解答题框位置与样张测量值一致', () => {
+    near(t.subjective[0].bar.y, 160.28)
+    near(t.subjective[1].bar.y, 225.39)
+    near(t.subjective[2].bar.y, 74.85)
+    near(t.subjective[3].bar.y, 156.03)
+    const last = t.subjective[3].regions[0]
+    near(last.y + last.h, 244.21)
+  })
+
+  it('32 题跨栏，续答区在右栏顶部；其余题不跨栏', () => {
+    expect(t.subjective.map((q) => q.regions.map((r) => r.page))).toEqual([[1], [1, 2], [2], [2]])
+    near(t.subjective[1].regions[1].y, 19.95)
+  })
+
+  it('打分条 22 格，最右一格留空，从右往左为 0 到满分', () => {
+    for (const q of t.subjective) {
+      const values = q.bar.cells.map((c) => c.value).reverse()
+      expect(values).toHaveLength(22)
+      expect(values[0]).toBeNull()
+      expect(values.slice(1, q.score + 2)).toEqual(Array.from({ length: q.score + 1 }, (_, i) => i))
+      expect(values.slice(q.score + 2).every((v) => v === null)).toBe(true)
+    }
+  })
+
+  it('每行 5 组，第 26 题换到下一排', () => {
+    const a = (no: number) => t.objective[no - 1].options[0]
+    expect(a(21).y).toBeCloseTo(a(1).y)
+    expect(a(26).x).toBeCloseTo(a(1).x)
+    near(a(26).y - a(5).y, 10)
+  })
+
+  it('默认不印样张没有的内容', () => {
+    const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
+    expect(texts.join()).not.toMatch(/注意事项|填涂示例|zhixue|智学/)
+  })
+})
+
+describe('可变结构', () => {
+  it.each([[5, 1], [25, 1], [26, 2], [50, 2], [51, 3]])('%i 道单选占 %i 排，外框随题量变化', (count, batches) => {
+    const spec = { ...sampleSpec(), objective: { count, options: 4, score: 1 }, subjective: [] }
+    const ys = new Set(layoutSheet(ID, spec).template.objective.filter((_, i) => i % 5 === 0).map((q) => q.options[0].y))
+    expect(ys.size).toBe(batches)
+  })
+
+  it.each([2, 3, 5, 6, 7, 8])('%i 个选项时不超出左栏，组间不重叠', (options) => {
+    const spec = { ...sampleSpec(), objective: { count: 40, options, score: 1 }, subjective: [] }
+    const boxes = layoutSheet(ID, spec).template.objective.flatMap((q) => q.options)
+    expect(Math.max(...boxes.map((b) => b.x + b.w))).toBeLessThan(196.2)
+    for (let i = 0; i < boxes.length; i++)
+      for (let j = i + 1; j < boxes.length; j++) {
+        const [a, b] = [boxes[i], boxes[j]]
+        expect(a.x + a.w > b.x && b.x + b.w > a.x && a.y + a.h > b.y && b.y + b.h > a.y).toBe(false)
+      }
+  })
+
+  it('放不下时报错，不输出残缺的卡', () => {
+    const tall = sampleSpec()
+    tall.subjective.push({ score: 10, height: 120 })
+    expect(() => layoutSheet(ID, tall)).toThrow(LayoutError)
+    expect(() => layoutSheet(ID, { ...sampleSpec(), title: '很长的考试标题'.repeat(8) })).toThrow(/标题过长/)
+  })
+
+  it('满分超过打分条格数时拒绝', () => {
+    const spec = sampleSpec()
+    spec.subjective[0].score = 21
+    expect(validateSpec(spec).join()).toMatch(/第 31 题满分/)
+  })
+})
+
+describe('PDF', () => {
+  it('A3 尺寸，内嵌子集字体，体积小', async () => {
+    const pdf = await renderPdf(layoutSheet(ID, sampleSpec()), load)
+    expect(Buffer.from(pdf.slice(0, 5)).toString()).toBe('%PDF-')
+    expect(pdf.length).toBeLessThan(200_000)
+  })
+
+  it('生僻人名字用扩展字库，字库没有的字报错而不是印空白', async () => {
+    await expect(renderPdf(layoutSheet(ID, { ...sampleSpec(), title: '喆珺玥考试' }), load)).resolves.toBeTruthy()
+    await expect(renderPdf(layoutSheet(ID, { ...sampleSpec(), title: '考试😀' }), load)).rejects.toThrow(MissingGlyphError)
+  })
+})
+
+it('卡号为 8 位，不含易混字符', () => {
+  for (let i = 0; i < 200; i++) expect(newCardId()).toMatch(/^[2-9A-HJ-NP-Z]{8}$/)
+})
