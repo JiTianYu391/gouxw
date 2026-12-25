@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { A3_TWO_COLUMN } from '../sheet/metrics'
+import { A4 } from '../sheet/metrics'
 import type { SheetSpec } from '../sheet/types'
 
 const spec = defineModel<SheetSpec>({ required: true })
 defineProps<{ locked: boolean }>()
 
-const maxScore = A3_TWO_COLUMN.subjective.cells - 2
-const minHeight = A3_TWO_COLUMN.subjective.minSplit
+const maxScore = A4.subjective.cells - 2
+const minHeight = A4.subjective.minSplit
 </script>
 
 <template>

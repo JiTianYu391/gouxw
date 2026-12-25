@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
+import { PDFDocument } from 'pdf-lib'
 import { describe, expect, it } from 'vitest'
+import { pageCode, parsePageCode } from '../src/sheet/code'
 import { newCardId, sampleSpec } from '../src/sheet/defaults'
 import { LayoutError, layoutSheet, validateSpec } from '../src/sheet/layout'
 import { MissingGlyphError, renderPdf } from '../src/sheet/pdf'
@@ -30,9 +32,10 @@ describe('样张结构', () => {
     near(last.y + last.h, 244.21)
   })
 
-  it('32 题跨栏，续答区在右栏顶部；其余题不跨栏', () => {
+  it('32 题跨页，续答区在背面顶部；其余题不跨页', () => {
     expect(t.subjective.map((q) => q.regions.map((r) => r.page))).toEqual([[1], [1, 2], [2], [2]])
     near(t.subjective[1].regions[1].y, 19.95)
+    expect(t.subjective.map((q) => q.bar.page)).toEqual([1, 1, 2, 2])
   })
 
   it('打分条 22 格，最右一格留空，从右往左为 0 到满分', () => {
@@ -58,15 +61,46 @@ describe('样张结构', () => {
   })
 
   it('印部门和本系统网址', () => {
-    const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
+    const texts = layoutSheet(ID, sampleSpec()).pages.flat().flatMap((p) => (p.t === 'text' ? [p.text] : []))
     expect(texts).toContain('部门:')
     expect(texts.join()).not.toContain('班级')
     expect(texts).toContain('成绩查询:登录goutoustdio.top/exam查看(用户名和初始密码均为准考证号)')
   })
 
   it('默认不印样张没有的内容', () => {
-    const texts = layoutSheet(ID, sampleSpec()).prims.flatMap((p) => (p.t === 'text' ? [p.text] : []))
+    const texts = layoutSheet(ID, sampleSpec()).pages.flat().flatMap((p) => (p.t === 'text' ? [p.text] : []))
     expect(texts.join()).not.toMatch(/注意事项|填涂示例|zhixue|智学/)
+  })
+})
+
+describe('份号', () => {
+  it('同一份的正反面编号相同，份与份之间只有编号和二维码不同', () => {
+    const [a, b] = [layoutSheet(ID, sampleSpec(), 1), layoutSheet(ID, sampleSpec(), 2)]
+    expect(a.template).toEqual(b.template)
+    const serials = (l: typeof a) => l.pages.map((p) => p.flatMap((x) => (x.t === 'text' && /-\d{4}$/.test(x.text) ? [x.text.slice(-13)] : [])))
+    expect(serials(b)).toEqual([[`${ID}-0002`], [`${ID}-0002`]])
+    const rest = (l: typeof a) => l.pages.map((p) => p.filter((x) => (x.t === 'text' ? !/-\d{4}$/.test(x.text) : x.t !== 'fill')))
+    expect(rest(a)).toEqual(rest(b))
+  })
+
+  it('二维码内容可还原，其他内容不认', () => {
+    const code = { cardId: ID, copy: 413, page: 2 }
+    expect(pageCode(code)).toBe(`GX2-${ID}-0413-2`)
+    expect(parsePageCode(pageCode(code))).toEqual(code)
+    expect(parsePageCode('https://example.com')).toBeNull()
+  })
+
+  it('背面上方不印任何文字，页脚只有页码和编号', () => {
+    const [, back] = layoutSheet(ID, sampleSpec()).pages
+    const texts = back.flatMap((p) => (p.t === 'text' ? [{ y: p.y, text: p.text }] : []))
+    expect(texts.filter((x) => x.y < 74)).toEqual([])
+    expect(texts.filter((x) => x.y > 277).map((x) => x.text)).toEqual(['第2页 共2页', `${ID}-0001`])
+  })
+
+  it('题少时只有一页', () => {
+    const { pages, template } = layoutSheet(ID, { ...sampleSpec(), subjective: [{ score: 8, height: 60 }] })
+    expect([pages.length, template.pages.length]).toEqual([1, 1])
+    expect(pages[0].some((p) => p.t === 'text' && p.text === '第1页 共1页')).toBe(true)
   })
 })
 
@@ -77,7 +111,7 @@ describe('可变结构', () => {
     expect(ys.size).toBe(batches)
   })
 
-  it.each([2, 3, 5, 6, 7, 8])('%i 个选项时不超出左栏，组间不重叠', (options) => {
+  it.each([2, 3, 5, 6, 7, 8])('%i 个选项时不超出边框，组间不重叠', (options) => {
     const spec = { ...sampleSpec(), objective: { count: 40, options, score: 1 }, subjective: [] }
     const boxes = layoutSheet(ID, spec).template.objective.flatMap((q) => q.options)
     expect(Math.max(...boxes.map((b) => b.x + b.w))).toBeLessThan(196.2)
@@ -103,15 +137,16 @@ describe('可变结构', () => {
 })
 
 describe('PDF', () => {
-  it('A3 尺寸，内嵌子集字体，体积小', async () => {
-    const pdf = await renderPdf(layoutSheet(ID, sampleSpec()), load)
-    expect(Buffer.from(pdf.slice(0, 5)).toString()).toBe('%PDF-')
+  it('A4 尺寸，每份两页，内嵌子集字体，体积小', async () => {
+    const pdf = await renderPdf([1, 2, 3].map((n) => layoutSheet(ID, sampleSpec(), n)), load)
+    const doc = await PDFDocument.load(pdf)
+    expect(doc.getPages().map((p) => [p.getWidth(), p.getHeight()].map((v) => Math.round((v * 25.4) / 72)))).toEqual(Array(6).fill([210, 297]))
     expect(pdf.length).toBeLessThan(200_000)
   })
 
   it('生僻人名字用扩展字库，字库没有的字报错而不是印空白', async () => {
-    await expect(renderPdf(layoutSheet(ID, { ...sampleSpec(), title: '喆珺玥考试' }), load)).resolves.toBeTruthy()
-    await expect(renderPdf(layoutSheet(ID, { ...sampleSpec(), title: '考试😀' }), load)).rejects.toThrow(MissingGlyphError)
+    await expect(renderPdf([layoutSheet(ID, { ...sampleSpec(), title: '喆珺玥考试' })], load)).resolves.toBeTruthy()
+    await expect(renderPdf([layoutSheet(ID, { ...sampleSpec(), title: '考试😀' })], load)).rejects.toThrow(MissingGlyphError)
   })
 })
 

@@ -6,8 +6,8 @@
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| ① | 调研、A3 两栏答题卡、PDF 和 JSON 坐标模板 | 待确认 |
-| ② | 扫描识别 | 未开始 |
+| ① | 调研、答题卡 PDF 和 JSON 坐标模板 | 已确认，后按要求由 A3 改为 A4 正反面 |
+| ② | 扫描件和手机照片识别、人工复核 | 待确认 |
 | ③ | 阅卷和结果图 | 未开始 |
 | ④ | 题库与考试管理 | 未开始 |
 | ⑤ | 成绩分析 | 未开始 |
@@ -24,18 +24,32 @@ npm test         # 单元测试
 npm run build    # 生成 web/dist，可放到任何静态服务器
 ```
 
-## 检查答题卡
+## 使用
 
-需要 poppler-utils、Playwright，以及 Python 包 opencv-python-headless 和 numpy。样张不在仓库里，要自己提供。
+1. “答题卡”页：设好题目，点“下载 PDF”，填份数。每份编号不同，按人数下载，**不要拿一份去复印**。
+2. 用 A4 纸、实际大小、双面、沿长边翻转打印。
+3. 考生作答后，老师用红笔在打分条的分数上画一道线。
+4. “扫描识别”页：录入单选答案，上传扫描件（彩色，200 DPI 以上）或手机照片。
+5. 标着“待复核”的逐个处理，处理完才给总分。
+
+数据不会在设备之间同步。要在手机上拍照识别，先在电脑上下载坐标模板，再到手机上导入；也可以在手机上拍好，传到电脑再上传。
+
+## 检查
+
+需要 poppler-utils、Playwright，以及 Python 包 opencv-python-headless、numpy 和 pillow。样张不在仓库里，要自己提供。工作目录放大文件，用完可删。
 
 ```bash
-tools/check_sheet.sh 样张.jpg
+tools/check_sheet.sh 样张.jpg 工作目录    # 答题卡：核对坐标模板，正面与样张比对
+tools/check_scan.sh 工作目录 30 11        # 识别：印 30 份，模拟作答、扫描和拍照，走真实页面识别，与真值对照
 ```
 
-脚本会构建并打开真实页面，下载 PDF，按 300 DPI 转图，再与样张逐项比较。结果在 `screenshots/01-answer-sheet/`。含样张画面的对比图放在其中的 `private/`，不会提交。
+两个脚本都会构建并打开真实页面，截图分别存进 `screenshots/01-answer-sheet/` 和 `screenshots/02-scan/`。含样张画面的对比图放在 `private/`，不会提交。
 
 ## 目录
 
 - `web/src/sheet/metrics.ts`：版式尺寸，全部可改
 - `web/src/sheet/layout.ts`：排版，同时产出绘图指令和坐标模板
+- `web/src/scan/recognize.ts`：识别一页，判定阈值集中在 `RULES`
+- `web/src/scan/grade.ts`：合并正反面、算分、列出待复核项
 - `docs/01-调研与测量.md`：来源、测量方法、与需求不一致的地方
+- `docs/02-扫描识别.md`：识别步骤、判定规则、测试方法和局限

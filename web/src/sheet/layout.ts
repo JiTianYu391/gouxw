@@ -1,5 +1,6 @@
 import qrcode from 'qrcode-generator'
-import { A3_TWO_COLUMN, type SheetMetrics } from './metrics'
+import { copyText, MAX_COPY, pageCode } from './code'
+import { A4 as m } from './metrics'
 import type { FontId, Prim, Rect, ScoreCell, SheetLayout, SheetSpec, SheetTemplate } from './types'
 
 export class LayoutError extends Error {}
@@ -18,10 +19,10 @@ export function songWidth(text: string, size: number): number {
   return em * size
 }
 
-export function objectiveGroups(spec: SheetSpec, m: SheetMetrics = A3_TWO_COLUMN): number {
+export function objectiveGroups(spec: SheetSpec): number {
   const o = m.objective
   const span = (spec.objective.options - 1) * o.optionPitch
-  const width = m.columns[0].x1 - m.columns[0].x0
+  const width = m.x1 - m.x0
   return Math.floor((width - o.firstDx - span - o.optionW / 2 - 2) / (o.groupGap + span)) + 1
 }
 
@@ -29,7 +30,7 @@ export function totalScore(spec: SheetSpec): number {
   return spec.objective.count * spec.objective.score + spec.subjective.reduce((s, q) => s + q.score, 0)
 }
 
-export function validateSpec(spec: SheetSpec, m: SheetMetrics = A3_TWO_COLUMN): string[] {
+export function validateSpec(spec: SheetSpec): string[] {
   const errors: string[] = []
   const int = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi
   const maxScore = m.subjective.cells - 2
@@ -47,12 +48,14 @@ export function validateSpec(spec: SheetSpec, m: SheetMetrics = A3_TWO_COLUMN): 
   return errors
 }
 
-/** 由同一份数据同时生成绘图指令和识别模板，两者不会错开 */
-export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A3_TWO_COLUMN): SheetLayout {
-  const errors = validateSpec(spec, m)
+/** 由同一份数据同时生成绘图指令和识别模板，两者不会错开。copy 为份号，只影响印出的编号和二维码 */
+export function layoutSheet(cardId: string, spec: SheetSpec, copy = 1): SheetLayout {
+  const errors = validateSpec(spec)
   if (errors.length) throw new LayoutError(errors.join('；'))
+  if (!Number.isInteger(copy) || copy < 1 || copy > MAX_COPY) throw new LayoutError(`份号须为 1 到 ${MAX_COPY}`)
 
-  const prims: Prim[] = []
+  let prims: Prim[] = []
+  const pages = [prims]
   const fill = (rect: Rect) => prims.push({ t: 'fill', rect })
   const box = (rect: Rect, sw: number = m.line) => prims.push({ t: 'box', rect, sw })
   const line = (x1: number, y1: number, x2: number, y2: number) => prims.push({ t: 'line', x1, y1, x2, y2, sw: m.line })
@@ -62,9 +65,17 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
     prims.push({ t: 'text', x, y: cy + size * (font === 'song' ? 0.373 : 0.331), text: s, size, font, bold: opt.bold ?? false, anchor: opt.anchor ?? 'start' })
   }
 
-  const [left] = m.columns
-  const locators = (['TL', 'TR', 'BL', 'BR'] as const).map((id) => ({ id, ...m.locators[id] }))
-  locators.forEach(({ x, y, w, h }) => fill({ x, y, w, h }))
+  const serial = `${cardId}-${copyText(copy)}`
+  const template: SheetTemplate['pages'] = []
+  /** 每页都有四角定位块和二维码 */
+  const startPage = (qr: { x: number; y: number; size: number }) => {
+    const no = pages.length
+    const locators = (['TL', 'TR', 'BL', 'BR'] as const).map((id) => ({ id, ...m.locators[id] }))
+    locators.forEach(({ x, y, w, h }) => fill({ x, y, w, h }))
+    drawQr(pageCode({ cardId, copy, page: no }), qr, fill)
+    template.push({ no, locators, qr: { x: qr.x, y: qr.y, w: qr.size, h: qr.size } })
+  }
+  startPage(m.qr)
 
   // 页眉
   if (spec.showQueryLine && spec.queryLine.trim()) text(spec.queryLine.trim(), m.query.cx, m.query.cy, m.query.size, { anchor: 'middle' })
@@ -72,13 +83,11 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
   const e = m.examNo
   const examLeft = e.x1 - spec.examNoDigits * e.colW
   const title = spec.title.trim()
-  const titleRoom = 2 * Math.min(m.title.cx - left.x0, examLeft - 3 - m.title.cx)
+  const titleRoom = 2 * Math.min(m.title.cx - m.x0, examLeft - 3 - m.title.cx)
   const titleSize = Math.min(m.title.size, titleRoom / songWidth(title, 1))
   if (titleSize < m.title.minSize) throw new LayoutError('考试标题过长，放不进准考证号左侧的位置，请缩短')
   text(title, m.title.cx, m.title.cy, titleSize, { bold: true, anchor: 'middle' })
 
-  const payload = `GX1-${cardId}-1`
-  drawQr(payload, m.qr, fill)
   ;['姓名:', '部门:', '考号:'].forEach((s, i) => text(s, m.person.x, m.person.cy[i], m.person.size, { bold: true }))
 
   // 准考证号
@@ -110,7 +119,7 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
   const objective: SheetTemplate['objective'] = []
   let cursor = o.top as number
   if (spec.objective.count > 0) {
-    const groups = objectiveGroups(spec, m)
+    const groups = objectiveGroups(spec)
     const perBatch = groups * o.rowsPerGroup
     const groupPitch = o.groupGap + (spec.objective.options - 1) * o.optionPitch
     let lastCy = 0
@@ -118,7 +127,7 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
       const batch = Math.floor(i / perBatch)
       const group = Math.floor((i % perBatch) / o.rowsPerGroup)
       const row = i % o.rowsPerGroup
-      const ax = left.x0 + o.firstDx + group * groupPitch
+      const ax = m.x0 + o.firstDx + group * groupPitch
       const cy = o.top + o.firstDy + batch * o.batchPitch + row * o.rowPitch
       lastCy = Math.max(lastCy, cy)
       text(String(i + 1), ax + o.numberDx, cy + o.numberDy, o.numberSize, { anchor: 'end' })
@@ -133,32 +142,34 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
       objective.push({ no: i + 1, type: 'single', score: spec.objective.score, options })
     }
     const bottom = lastCy + o.padBottom
-    if (bottom > m.columnBottom) throw new LayoutError('单选题超出左栏，请减少题量')
-    text('单选题', left.x0 + o.headingX, o.top + o.headingDy, o.headingSize, { bold: true })
-    box({ x: left.x0, y: o.top, w: left.x1 - left.x0, h: bottom - o.top })
+    if (bottom > m.bottom) throw new LayoutError('单选题超出正面，请减少题量')
+    text('单选题', m.x0 + o.headingX, o.top + o.headingDy, o.headingSize, { bold: true })
+    box({ x: m.x0, y: o.top, w: m.x1 - m.x0, h: bottom - o.top })
     cursor = bottom + m.subjective.gapBefore
   }
 
   // 解答题
   const s = m.subjective
   const subjective: SheetTemplate['subjective'] = []
-  let col = 0
   let headingPending = spec.subjective.length > 0
-  const nextColumn = () => {
-    if (++col >= m.columns.length) throw new LayoutError('内容超出一张 A3 单面，请减小解答题高度或题量')
-    cursor = m.columnTop
+  const nextPage = () => {
+    if (pages.length === 2) throw new LayoutError('内容超出一张 A4 的正反面，请减小解答题高度或题量')
+    pages.push((prims = []))
+    startPage(m.back.qr)
+    cursor = m.back.top
   }
-  const room = () => m.columnBottom - cursor
+  const room = () => m.bottom - cursor
   spec.subjective.forEach((q, i) => {
     const no = spec.objective.count + i + 1
-    if (q.height > room() + 0.05 && room() < s.minSplit) nextColumn()
+    if (q.height > room() + 0.05 && room() < s.minSplit) nextPage()
     if (headingPending) {
-      // 标题在框外上方；换到新栏时给它让出位置
-      if (col > 0) cursor += 8
-      text('解答题', m.columns[col].x0 + o.headingX, cursor + s.headingDy, o.headingSize, { bold: true })
+      // 标题在框外上方；换到背面时给它让出位置
+      if (pages.length > 1) cursor += 8
+      text('解答题', m.x0 + o.headingX, cursor + s.headingDy, o.headingSize, { bold: true })
       headingPending = false
     }
-    let { x0, x1 } = m.columns[col]
+    const { x0, x1 } = m
+    const page = pages.length
     const barTop = cursor
     const barBottom = barTop + s.barH
     const barCy = barTop + s.barH / 2
@@ -188,18 +199,18 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
     for (;;) {
       const h = Math.min(rest, room())
       box({ x: x0, y: cursor, w: x1 - x0, h })
-      regions.push({ page: col + 1, x: x0, y: answerTop, w: x1 - x0, h: cursor + h - answerTop })
+      regions.push({ page: pages.length, x: x0, y: answerTop, w: x1 - x0, h: cursor + h - answerTop })
       cursor += h
       rest -= h
       if (rest <= 0.05) break
-      nextColumn()
-      ;({ x0, x1 } = m.columns[col])
+      nextPage()
       answerTop = cursor
     }
-    subjective.push({ no, score: q.score, bar: { x: regions[0].x, y: barTop, w: s.cells * cellW, h: s.barH, cells, markers }, regions })
+    subjective.push({ no, score: q.score, bar: { page, x: x0, y: barTop, w: s.cells * cellW, h: s.barH, cells, markers }, regions })
   })
 
-  // 样张没有的内容，默认关闭
+  // 样张没有的内容，默认关闭，都印在正面
+  prims = pages[0]
   if (spec.showNotice) NOTICE.forEach((t, i) => text(t, m.extras.notice.x, m.extras.notice.cy + i * m.extras.notice.pitch, m.extras.notice.size, { bold: i === 0 }))
   if (spec.showExample) {
     const { x, cy, size } = m.extras.example
@@ -217,24 +228,28 @@ export function layoutSheet(cardId: string, spec: SheetSpec, m: SheetMetrics = A
     line(wrong[2].x + 0.8, cy, wrong[2].x + 4.1, cy)
   }
 
-  m.columns.forEach((c, i) => text(`第${i + 1}页 共${m.columns.length}页`, c.footerCx, m.footer.cy, m.footer.size, { anchor: 'middle' }))
+  pages.forEach((page, i) => {
+    prims = page
+    text(`第${i + 1}页 共${pages.length}页`, m.footer.cx, m.footer.cy, m.footer.size, { anchor: 'middle' })
+    text(serial, i ? m.back.qr.x - 2 : m.x1, m.footer.cy, m.footer.noteSize, { anchor: 'end' })
+  })
 
   return {
-    prims,
+    pages,
+    copy,
     template: {
-      schema: 'gouxw.sheet-template/1',
+      schema: 'gouxw.sheet-template/2',
       cardId,
       title,
       unit: 'mm',
-      origin: 'paper-top-left',
+      origin: 'page-top-left',
       paper: { ...m.paper },
       totalScore: totalScore(spec),
-      locators,
-      qr: { x: m.qr.x, y: m.qr.y, w: m.qr.size, h: m.qr.size, payload },
+      pages: template,
       examNo: { digits },
       objective,
       subjective,
-      pages: m.columns.map((c, i) => ({ no: i + 1, x: c.x0, y: m.columnTop, w: c.x1 - c.x0, h: m.columnBottom - m.columnTop })),
+      spec: JSON.parse(JSON.stringify(spec)),
     },
   }
 }

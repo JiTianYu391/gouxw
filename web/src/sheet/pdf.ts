@@ -1,10 +1,10 @@
 import fontkit from '@pdf-lib/fontkit'
 import {
-  LineCapStyle, PDFDocument, type PDFFont, popGraphicsState, pushGraphicsState, rgb,
+  LineCapStyle, PDFDocument, type PDFFont, type PDFPage, popGraphicsState, pushGraphicsState, rgb,
   setLineWidth, setStrokingGrayscaleColor, setTextRenderingMode, TextRenderingMode,
 } from 'pdf-lib'
 import { BOLD_STROKE, type FontFile } from './fonts'
-import type { SheetLayout } from './types'
+import type { Prim, SheetLayout } from './types'
 
 const PT = 72 / 25.4
 const BLACK = rgb(0, 0, 0)
@@ -15,14 +15,13 @@ export class MissingGlyphError extends Error {
   }
 }
 
-/** 生成矢量 PDF：线条和色块为矢量，文字嵌入子集字体 */
-export async function renderPdf(layout: SheetLayout, load: (id: FontFile) => Promise<Uint8Array>): Promise<Uint8Array> {
-  const { paper, title, cardId } = layout.template
+/** 生成矢量 PDF：线条和色块为矢量，文字嵌入子集字体。每份占一到两页，双面打印时正反面相对 */
+export async function renderPdf(layouts: SheetLayout[], load: (id: FontFile) => Promise<Uint8Array>): Promise<Uint8Array> {
+  const { paper, title, cardId } = layouts[0].template
   const doc = await PDFDocument.create()
   doc.registerFontkit(fontkit)
   doc.setTitle(`${title} 答题卡`, { showInWindowTitleBar: true })
   doc.setSubject(cardId)
-  const page = doc.addPage([paper.w * PT, paper.h * PT])
   const Y = (mm: number) => (paper.h - mm) * PT
 
   const embedded = new Map<FontFile, { font: PDFFont; set: Set<number> }>()
@@ -36,7 +35,7 @@ export async function renderPdf(layout: SheetLayout, load: (id: FontFile) => Pro
   }
 
   const missing = new Set<string>()
-  for (const p of layout.prims) {
+  const draw = async (page: PDFPage, p: Prim) => {
     if (p.t === 'fill') {
       const { x, y, w, h } = p.rect
       page.drawRectangle({ x: x * PT, y: Y(y + h), width: w * PT, height: h * PT, color: BLACK })
@@ -74,6 +73,10 @@ export async function renderPdf(layout: SheetLayout, load: (id: FontFile) => Pro
       }
       if (p.bold) page.pushOperators(popGraphicsState())
     }
+  }
+  for (const prims of layouts.flatMap((l) => l.pages)) {
+    const page = doc.addPage([paper.w * PT, paper.h * PT])
+    for (const p of prims) await draw(page, p)
   }
   if (missing.size) throw new MissingGlyphError([...missing])
   return doc.save()
