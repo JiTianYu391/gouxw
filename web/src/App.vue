@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { DEFAULT_COMMUNITY } from './org'
 import { can, logout, me, progress, resume } from './session'
 import { getCommunity, ROLE_NAME, type StaffRole } from './store'
+import AnalysisPage from './ui/AnalysisPage.vue'
 import BankPage from './ui/BankPage.vue'
 import CardPage from './ui/CardPage.vue'
 import EnterPage from './ui/EnterPage.vue'
@@ -24,6 +25,7 @@ const PAGES = {
   scan: { name: '扫描识别', role: 'marker', page: ScanPage },
   mark: { name: '阅卷', role: 'marker', page: MarkPage },
   result: { name: '结果', role: 'marker', page: ResultPage },
+  analysis: { name: '分析', role: 'marker', page: AnalysisPage },
   settings: { name: '设置', role: 'admin', page: SettingsPage },
 } as const satisfies Record<string, { name: string; role: StaffRole; page: unknown }>
 type Tab = keyof typeof PAGES

@@ -208,7 +208,7 @@ async function grade(page) {
   const files = (set) => fs.readdirSync(`${work}/sim/${set}`).sort().map((f) => `${work}/sim/${set}/${f}`)
   await page.goto(url)
   await firstLogin(page, '赵老师')
-  check(same(await tabs(page), ['扫描识别', '阅卷', '结果']), '阅卷人只看得到扫描识别、阅卷、结果')
+  check(same(await tabs(page), ['扫描识别', '阅卷', '结果', '分析']), '阅卷人只看得到扫描识别、阅卷、结果、分析')
   await page.getByText('已录 23 / 23').waitFor()
   done.push('标准答案由试卷带过来，不用再录')
   // 前一半用扫描件，后一半用手机照片
@@ -217,9 +217,20 @@ async function grade(page) {
   await page.getByText('正在识别').first().waitFor()
   await page.getByText('正在识别').first().waitFor({ state: 'detached', timeout: 300_000 })
   await shot(page, '20-识别结果-对上姓名', { fullPage: true })
-  const scans = await stored(page, 'scans')
   const failed = await stored(page, 'failed')
-  console.log(`收下 ${scans.length} / ${mixed.length} 页，要重拍 ${failed.length} 页`)
+  console.log(`一次收下 ${(await stored(page, 'scans')).length} / ${mixed.length} 页，要重拍 ${failed.length} 页`, failed.map((f) => `${f.fileName} ${f.failure}`))
+  // 被要求重拍的照着做：换成同一页的扫描件再传，然后丢弃原来那张
+  if (failed.length) {
+    await page.locator('input[name=files]').setInputFiles(failed.map((f) => `${work}/sim/scan/${f.fileName}`))
+    await page.getByText('正在识别').first().waitFor()
+    await page.getByText('正在识别').first().waitFor({ state: 'detached', timeout: 60_000 })
+    for (let n = failed.length; n; n--) {
+      await page.locator('.failed').getByRole('button', { name: '移除' }).first().click()
+      await page.waitForFunction((k) => document.querySelectorAll('.failed li').length === k, n - 1)
+    }
+  }
+  const scans = await stored(page, 'scans')
+  check(scans.length === mixed.length, `${mixed.length} 页全部收下（其中重拍 ${failed.length} 页）`)
   let wrong = 0
   for (const s of scans.filter((x) => x.page === 1)) {
     const w = truth.find((x) => x.copy === s.copy)
@@ -483,7 +494,7 @@ async function safety(page, browser) {
   await fits(small, '我的成绩')
   await logout(small)
   await login(small, '王老师')
-  for (const [name, hash] of [['考试', 'exams'], ['题库', 'bank'], ['考生', 'people'], ['答题卡', 'cards'], ['设置', 'settings']]) {
+  for (const [name, hash] of [['考试', 'exams'], ['题库', 'bank'], ['考生', 'people'], ['答题卡', 'cards'], ['分析', 'analysis'], ['设置', 'settings']]) {
     await small.evaluate((h) => (location.hash = h), hash)
     await small.waitForTimeout(400)
     await fits(small, name)
