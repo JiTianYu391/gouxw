@@ -13,6 +13,8 @@ export interface ObjectiveRow {
   score: number
   /** 每列几题 */
   rows: number
+  /** 印在大题标题后面的小字，例如判断题的填涂说明 */
+  note?: string
 }
 
 /** 一道解答题、一篇作文，或一组填空题 */
@@ -27,6 +29,8 @@ export interface SubjectiveRow {
   /** 填空题的空数和每行几空，其余题型为 1 */
   count: number
   perRow: number
+  /** 作文的横线间距；不填为 15.1，与统考样张相同 */
+  lineGap?: number
 }
 
 /** 决定卡面结构的设置，下载后锁定 */
@@ -44,8 +48,10 @@ export interface SheetSpec {
   showExample: boolean
   /** 以下两项只用于统考版 */
   showAbsent: boolean
-  showParts: boolean
+  /** 正面选择题上方、反面顶部的卷标，可以分别开关和改字 */
+  parts: { front: PartLabel; back: PartLabel }
 }
+export interface PartLabel { show: boolean; text: string }
 
 export type FontId = 'song' | 'serif'
 
@@ -53,6 +59,8 @@ export type Prim =
   | { t: 'fill'; rect: Rect }
   | { t: 'box'; rect: Rect; sw: number }
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; sw: number }
+  /** src 为 data 地址，PNG 或 JPEG */
+  | { t: 'image'; rect: Rect; src: string }
   /** y 为基线 */
   | { t: 'text'; x: number; y: number; text: string; size: number; font: FontId; bold: boolean; anchor: 'start' | 'middle' | 'end' }
 

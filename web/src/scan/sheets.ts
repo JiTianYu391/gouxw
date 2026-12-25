@@ -9,6 +9,8 @@ export interface Sheet {
   pages: Scan[][]
   grade: Grade
   conflict: boolean
+  /** 考号不在这场考试的名单里 */
+  stranger: boolean
   /** 识别上还需要人处理的事，空数组表示已完成 */
   todo: string[]
   /** 还没定分的屏幕阅卷项数，按是否等仲裁分开 */
@@ -17,7 +19,8 @@ export interface Sheet {
   total: number | null
 }
 
-export function buildSheets(card: Card, scans: Scan[], marks: Mark[]): Sheet[] {
+/** roster 为这场考试的考号名单，没有名单时不核对 */
+export function buildSheets(card: Card, scans: Scan[], marks: Mark[], roster?: Set<string>): Sheet[] {
   const template = card.template!
   const byCopy = new Map<number, Scan[][]>()
   for (const s of scans) {
@@ -33,16 +36,18 @@ export function buildSheets(card: Card, scans: Scan[], marks: Mark[]): Sheet[] {
     .map((s) => {
       const conflict = conflicts.has(String(s.copy))
       const { grade } = s
+      const stranger = !!roster && grade.examNo !== null && !roster.has(grade.examNo)
       const todo = [
         ...s.pages.flatMap((p, i) => (p.length > 1 ? [`第 ${i + 1} 页有 ${p.length} 张`] : [])),
         ...grade.missingPages.map((n) => `缺第 ${n} 页`),
         ...(conflict ? ['考号重复'] : []),
+        ...(stranger ? ['考号不在名单里'] : []),
         ...(grade.pending.length ? [`${grade.pending.length} 处待复核`] : []),
       ]
       // 人工改过分的不用再阅
       const open = grade.absent ? [] : grade.tasks.filter((k) => k.result.state !== 'done' && grade.subjective.some((q, i) => q.score === null && template.subjective[i].task === k.task))
       const judging = open.filter((k) => k.result.state === 'judge').length
-      return { ...s, conflict, todo, unmarked: open.length - judging, judging, total: todo.length ? null : grade.total }
+      return { ...s, conflict, stranger, todo, unmarked: open.length - judging, judging, total: todo.length ? null : grade.total }
     })
     .sort((a, b) => a.copy - b.copy)
 }

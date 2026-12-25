@@ -1,6 +1,7 @@
 // 打开真实页面，截图并走完“下载 PDF → 锁定 → 再次下载接着编号 → 坐标模板 → 复制为新卡”
 // 用法: node tools/shoot_sheet.cjs <页面地址> <输出目录> <大文件输出目录>
 const { chromium } = require('playwright')
+const { setup } = require('./account.cjs')
 const [url, out, work] = process.argv.slice(2)
 
 ;(async () => {
@@ -11,7 +12,9 @@ const [url, out, work] = process.argv.slice(2)
   page.on('pageerror', (e) => problems.push(e.message))
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()))
   const preview = page.getByRole('img', { name: '答题卡预览 第1页' })
-  await page.goto(url)
+  await page.goto(`${url}#cards`)
+  await setup(page)
+  await page.getByRole('button', { name: '新建月考版' }).click()
   await preview.waitFor()
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: `${out}/01-页面-草稿.png` })

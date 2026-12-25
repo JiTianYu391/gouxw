@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
-import { useExam, useUrls } from '../exam'
+import { useExam, useUrls } from '../answers'
 import { type Mark, markId, type PartialMode, type Role, ROLE_TEXT, roleFor, type Rules, type Task, type TaskResult } from '../scan/marks'
 import type { Sheet } from '../scan/sheets'
 import { currentCard, reviewer } from '../session'
@@ -11,7 +11,7 @@ import ScorePad from './ScorePad.vue'
 
 const PARTIAL: Record<PartialMode, string> = { zero: '不得分', half: '得一半', fixed: '得固定分', share: '按选对的个数得分' }
 
-const { cards, card, sheets, tasks, ready, message, guard, reload, load } = useExam()
+const { cards, card, printed, sheets, tasks, ready, message, guard, reload, load } = useExam()
 const urlOf = useUrls()
 const taskNo = ref<number | null>(null)
 const view = ref<'mark' | 'log'>('mark')
@@ -102,12 +102,14 @@ async function reloadLogs() {
   logs.value = currentCard.value ? await listLogs(currentCard.value) : []
 }
 
+/** 正在评的这几题的原题；单独新建的卡没有 */
+const originals = computed(() => task.value?.items.flatMap((q) => printed.value.get(q.no) ?? []) ?? [])
 const nos = computed(() => task.value?.items.map((q) => q.no) ?? [])
 const show = (scores: Record<number, number>) => (nos.value.length === 1 ? `${scores[nos.value[0]]} 分` : nos.value.map((no) => `${no}题 ${scores[no]} 分`).join('，'))
 
 async function submit() {
   const [k, i, c, r] = [task.value, current.value, card.value, role.value]
-  if (!k || !i || !c || !r || !reviewer.value) return
+  if (!k || !i || !c || !r) return
   const scores: Record<number, number> = {}
   for (const q of k.items) {
     const v = draft.value[q.no]
@@ -142,7 +144,7 @@ async function setRules(change: Partial<Rules>) {
     const from = ruleText(c.rules)
     c.rules = next
     await saveCard(c)
-    if (sheets.value.length && from !== ruleText(next)) await addLog({ cardId: c.id, copy: 0, by: reviewer.value || '未填姓名', item: '阅卷规则', from, to: ruleText(next), reason: '修改设置' })
+    if (sheets.value.length && from !== ruleText(next)) await addLog({ cardId: c.id, copy: 0, by: reviewer.value, item: '阅卷规则', from, to: ruleText(next), reason: '修改设置' })
     if (!task.value) first()
   })
   await reloadLogs()
@@ -178,7 +180,7 @@ const partialScore = computed({ get: () => card.value!.rules.partialScore, set: 
           <label v-if="hasBars" class="check"><input type="checkbox" name="online" :checked="card.rules.online" @change="setRules({ online: checked($event) })" />有打分条的题也在屏幕上阅</label>
           <label v-if="tasks.length" class="check"><input type="checkbox" name="double" :checked="card.rules.double" @change="setRules({ double: checked($event) })" />双评</label>
           <label v-if="tasks.length && card.rules.double">分差超过几分进仲裁<input v-model.lazy="gap" name="gap" type="number" min="0" step="0.5" /></label>
-          <p v-if="tasks.length && card.rules.double" class="hint">分差不超过时取平均分。两位老师要用各自的姓名，可以轮流用这台电脑。</p>
+          <p v-if="tasks.length && card.rules.double" class="hint">分差不超过时取平均分。两位老师要用各自的账号，可以轮流登录这台电脑。</p>
         </fieldset>
         <button type="button" :aria-pressed="view === 'log'" @click="view = view === 'log' ? 'mark' : 'log'">改分日志（{{ logs.length }}）</button>
       </template>
@@ -193,7 +195,6 @@ const partialScore = computed({ get: () => card.value!.rules.partialScore, set: 
       </template>
       <p v-else-if="card && !tasks.length" class="empty">这张卡的题都由打分条给分，识别后直接出分。想改在屏幕上阅，勾选左边的“有打分条的题也在屏幕上阅”。</p>
       <p v-else-if="card && !sheets.length" class="empty">还没有答卷。先到“扫描识别”页上传。</p>
-      <p v-else-if="card && !reviewer" class="empty">先在右上角填写阅卷人姓名，再开始阅卷。</p>
       <div v-else-if="task" class="marking">
         <div class="paper">
           <div class="bar">
@@ -207,6 +208,15 @@ const partialScore = computed({ get: () => card.value!.rules.partialScore, set: 
             <p>{{ finished }}</p>
             <button v-if="next" type="button" class="primary" @click="taskNo = next.task">接着评{{ next.label }}</button>
           </div>
+          <details v-if="originals.length" class="original" open>
+            <summary>题目和参考答案</summary>
+            <div v-for="x in originals" :key="x.no">
+              <p class="pre"><b>{{ x.no }}.</b> {{ x.question.stem }}</p>
+              <img v-if="x.question.figure" :src="x.question.figure.src" alt="题目配图" />
+              <p class="pre"><b>参考答案：</b>{{ x.question.answer || '没有填' }}</p>
+              <p v-if="x.question.analysis" class="pre"><b>解析：</b>{{ x.question.analysis }}</p>
+            </div>
+          </details>
         </div>
 
         <div class="panel">

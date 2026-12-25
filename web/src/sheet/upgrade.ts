@@ -1,5 +1,5 @@
 import { A4 } from './metrics'
-import { answerRow, objectiveRow } from './defaults'
+import { answerRow, objectiveRow, partLabels } from './defaults'
 import type { SheetSpec, SheetTemplate } from './types'
 
 /** 阶段②的设置：单选和解答题各一种 */
@@ -14,8 +14,15 @@ interface SpecV2 {
   showExample: boolean
 }
 
-export function upgradeSpec(spec: SheetSpec | SpecV2): SheetSpec {
-  if ('style' in spec) return spec
+/** 阶段③的设置：两个卷标共用一个开关，不能改字 */
+type SpecV3 = Omit<SheetSpec, 'parts'> & { showParts: boolean }
+
+export function upgradeSpec(spec: SheetSpec | SpecV3 | SpecV2): SheetSpec {
+  if ('parts' in spec) return spec
+  if ('style' in spec) {
+    const { showParts, ...rest } = spec
+    return { ...rest, parts: partLabels(showParts) }
+  }
   const { objective: o, subjective, ...rest } = spec
   return {
     ...rest,
@@ -24,14 +31,14 @@ export function upgradeSpec(spec: SheetSpec | SpecV2): SheetSpec {
     subjective: subjective.map((q, i) => answerRow(i ? '' : '解答题', q.score, q.height)),
     bars: true,
     showAbsent: false,
-    showParts: false,
+    parts: partLabels(false),
   }
 }
 
 /** 已印出的卡要按印出时的坐标识别，所以只补字段，不重新排版 */
 export function upgradeTemplate(t: SheetTemplate): SheetTemplate {
   const old = t as unknown as { schema: string; spec: SpecV2; objective: SheetTemplate['objective']; subjective: (SheetTemplate['subjective'][number] & { bar: { page: number } })[]; pages: SheetTemplate['pages'] }
-  if (old.schema !== 'gouxw.sheet-template/2') return t
+  if (old.schema !== 'gouxw.sheet-template/2') return { ...t, spec: upgradeSpec(t.spec) }
   const last = old.objective.at(-1)?.options[0]
   const top = old.objective[0]?.options[0]
   return {

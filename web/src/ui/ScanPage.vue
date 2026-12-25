@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
-import { useExam } from '../exam'
+import { useExam } from '../answers'
 import { recognizeInWorker } from '../scan/engine'
 import { formatAnswers, parseAnswers } from '../scan/grade'
 import { loadPages } from '../scan/load'
 import type { Options } from '../scan/recognize'
 import { statusOf } from '../scan/sheets'
 import { FAILURE_TEXT } from '../scan/types'
-import { currentCard, progress, received, signature } from '../session'
+import { currentCard, progress, received, reviewer } from '../session'
 import { copyText } from '../sheet/code'
-import { addFailed, addLog, addScan, type Failed, listFailed, removeFailed, removeScan, saveCard, type Scan } from '../store'
+import { addFailed, addLog, addScan, type Failed, listFailed, openImage, removeFailed, removeScan, saveCard, type Scan } from '../store'
 import SheetDetail from './SheetDetail.vue'
 
-const { cards, card, sheets, questions, ready, message, guard, reload, load, decide } = useExam()
+const { cards, card, sheets, absentees, whoIs, people, questions, ready, message, guard, reload, load, decide } = useExam()
 const failed = shallowRef<Failed[]>([])
 const openCopy = ref<number | null>(null)
 const summary = ref('')
@@ -86,7 +86,7 @@ async function saveAnswers() {
     // 第一次录入不算改分；之后再改会影响全部答卷，要留记录
     if (old.some(Boolean)) {
       const list = (f: 'from' | 'to') => (diff.length > 10 ? `${diff.length} 题` : diff.map((d) => `${d.no}.${d[f] || '空'}`).join(' '))
-      await addLog({ cardId: c.id, copy: 0, by: signature(), item: '标准答案', from: list('from'), to: list('to'), reason: '修改答案' })
+      await addLog({ cardId: c.id, copy: 0, by: reviewer.value, item: '标准答案', from: list('from'), to: list('to'), reason: '修改答案' })
     }
     showAnswers()
   })
@@ -97,9 +97,7 @@ async function recognizeOne(bitmap: ImageBitmap, fileName: string, options: Opti
   const base = { id: crypto.randomUUID(), fileName, createdAt: Date.now() }
   const { result, image } = await recognizeInWorker(bitmap, cards.value.map((c) => c.template!), options)
   if (result.ok) {
-    const scan: Scan = { ...base, ...result.code, view: image, reading: result.reading, resolved: {} }
-    await addScan(scan)
-    return scan
+    return addScan({ ...base, ...result.code, view: image, reading: result.reading, resolved: {} })
   }
   // 当场拍的失败了会马上提示重拍，不用存；批量上传的要留着，免得漏掉
   const f: Failed = { ...base, failure: result.failure, detail: result.detail ?? null, code: result.code, source: image }
@@ -173,7 +171,7 @@ async function retry(f: Failed, options: Options = {}) {
   if (!f.source || progress.value) return
   progress.value = { done: 0, total: 1, ok: 0, bad: 0 }
   await guard(async () => {
-    const r = await recognizeOne(await createImageBitmap(f.source!), f.fileName, options)
+    const r = await recognizeOne(await createImageBitmap(await openImage(f.source!)), f.fileName, options)
     await removeFailed(f.id)
     assign.value = null
     if (isScan(r)) {
@@ -252,7 +250,7 @@ async function removePage(scan: Scan) {
         </ul>
       </section>
 
-      <SheetDetail v-if="open && card" :key="open.copy" :card="card" :sheet="open" :has-next="!!next" @close="openCopy = null" @next="openCopy = next!.copy" @resolve="resolve" @remove="removePage" />
+      <SheetDetail v-if="open && card" :key="open.copy" :card="card" :sheet="open" :has-next="!!next" :who="whoIs(open.grade.examNo)" @close="openCopy = null" @next="openCopy = next!.copy" @resolve="resolve" @remove="removePage" />
 
       <template v-else-if="sheets.length">
         <div class="bar">
@@ -263,11 +261,12 @@ async function removePage(scan: Scan) {
         </div>
         <div class="table">
           <table>
-            <thead><tr><th>编号</th><th>考号</th><th v-if="questions.length" class="n">选择题</th><th v-for="q in columns" :key="q.task" class="n">{{ q.name }}</th><th class="n">总分</th><th>状态</th><th></th></tr></thead>
+            <thead><tr><th>编号</th><th>考号</th><th v-if="people.size">姓名</th><th v-if="questions.length" class="n">选择题</th><th v-for="q in columns" :key="q.task" class="n">{{ q.name }}</th><th class="n">总分</th><th>状态</th><th></th></tr></thead>
             <tbody>
               <tr v-for="s in sheets" :id="`sheet-${s.copy}`" :key="s.copy" :class="{ todo: s.todo.length }">
                 <td>{{ copyText(s.copy) }}</td>
                 <td>{{ s.grade.examNo ?? '—' }}</td>
+                <td v-if="people.size">{{ whoIs(s.grade.examNo) || '—' }}</td>
                 <td v-if="questions.length" class="n">{{ s.grade.objectiveScore ?? '—' }}</td>
                 <td v-for="q in columns" :key="q.task" class="n">{{ columnScore(s, q.nos) }}</td>
                 <td class="n"><strong>{{ s.total ?? '—' }}</strong></td>
@@ -277,6 +276,7 @@ async function removePage(scan: Scan) {
             </tbody>
           </table>
         </div>
+        <p v-if="absentees.length" class="hint absentees">名单里还有 {{ absentees.length }} 人没有答卷：{{ absentees.map((no) => `${no} ${whoIs(no)}`).join('、') }}{{ sheets.some((s) => s.stranger || s.grade.examNo === null) ? '。有答卷的考号还没定，处理完再看这一行' : '' }}</p>
       </template>
       <p v-else-if="cards.length && !failed.length" class="empty">还没有答卷。上传扫描件或照片后，结果会列在这里。</p>
     </section>

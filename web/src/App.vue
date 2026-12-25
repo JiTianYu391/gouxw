@@ -1,41 +1,55 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { DEFAULT_COMMUNITY } from './org'
-import { loadReviewer, progress, rename as renameReviewer, reviewer } from './session'
-import { getCommunity, setCommunity } from './store'
+import { can, logout, me, progress, resume } from './session'
+import { getCommunity, ROLE_NAME, type StaffRole } from './store'
+import BankPage from './ui/BankPage.vue'
 import CardPage from './ui/CardPage.vue'
+import EnterPage from './ui/EnterPage.vue'
+import ExamPage from './ui/ExamPage.vue'
 import MarkPage from './ui/MarkPage.vue'
+import MinePage from './ui/MinePage.vue'
+import PasswordForm from './ui/PasswordForm.vue'
+import PeoplePage from './ui/PeoplePage.vue'
 import ResultPage from './ui/ResultPage.vue'
 import ScanPage from './ui/ScanPage.vue'
+import SettingsPage from './ui/SettingsPage.vue'
 
-const TABS = { cards: '答题卡', scan: '扫描识别', mark: '阅卷', result: '结果' } as const
-const PAGES = { cards: CardPage, scan: ScanPage, mark: MarkPage, result: ResultPage }
-type Tab = keyof typeof TABS
-const fromHash = (): Tab => (location.hash.slice(1) in TABS ? (location.hash.slice(1) as Tab) : 'cards')
+/** 每一页要什么角色；管理员都能用 */
+const PAGES = {
+  exams: { name: '考试', role: 'author', page: ExamPage },
+  bank: { name: '题库', role: 'author', page: BankPage },
+  people: { name: '考生', role: 'author', page: PeoplePage },
+  cards: { name: '答题卡', role: 'author', page: CardPage },
+  scan: { name: '扫描识别', role: 'marker', page: ScanPage },
+  mark: { name: '阅卷', role: 'marker', page: MarkPage },
+  result: { name: '结果', role: 'marker', page: ResultPage },
+  settings: { name: '设置', role: 'admin', page: SettingsPage },
+} as const satisfies Record<string, { name: string; role: StaffRole; page: unknown }>
+type Tab = keyof typeof PAGES
 
-const tab = ref<Tab>(fromHash())
+const hash = ref(location.hash.slice(1))
+const ready = ref(false)
+const changing = ref(false)
 const community = ref(DEFAULT_COMMUNITY)
 const systemName = computed(() => `${community.value} 实习考试系统`)
+const tabs = computed(() => (Object.keys(PAGES) as Tab[]).filter((t) => can(PAGES[t].role)))
+/** 没有权限的地址直接回到第一个能用的页面 */
+const tab = computed<Tab | undefined>(() => tabs.value.find((t) => t === hash.value) ?? tabs.value[0])
+const roles = computed(() => (me.value?.kind === 'staff' ? me.value.roles.map((r) => ROLE_NAME[r]).join('、') : '考生'))
 
-watch([systemName, tab], () => (document.title = `${TABS[tab.value]} - ${systemName.value}`), { immediate: true })
+watch([systemName, tab, me], () => (document.title = [me.value ? (tab.value ? PAGES[tab.value].name : '我的成绩') : '登录', systemName.value].join(' - ')), { immediate: true })
 onMounted(async () => {
-  window.addEventListener('hashchange', () => (tab.value = fromHash()))
-  void loadReviewer()
+  window.addEventListener('hashchange', () => (hash.value = location.hash.slice(1)))
   community.value = await getCommunity().catch(() => DEFAULT_COMMUNITY)
+  await resume().catch(logout)
+  ready.value = true
 })
-
-// 输入框用自己的草稿，正在打字时页面刷新也不会把字冲掉
-const reviewerDraft = ref('')
-const communityDraft = ref('')
-watch(reviewer, (v) => (reviewerDraft.value = v), { immediate: true })
-watch(community, (v) => (communityDraft.value = v), { immediate: true })
-async function saveReviewer() {
-  await renameReviewer(reviewerDraft.value)
-  reviewerDraft.value = reviewer.value
-}
-async function saveCommunity() {
-  communityDraft.value = community.value = communityDraft.value.trim() || DEFAULT_COMMUNITY
-  await setCommunity(community.value)
+function leave() {
+  if (progress.value && !confirm('还在识别答题卡，现在退出会中断。确定退出吗？')) return
+  logout()
+  // 清掉内存里的题目、成绩和图片
+  location.reload()
 }
 </script>
 
@@ -43,11 +57,20 @@ async function saveCommunity() {
   <header class="top">
     <h1>{{ systemName }}</h1>
     <nav class="tabs" aria-label="功能">
-      <a v-for="(name, key) in TABS" :key="key" :href="`#${key}`" :aria-current="tab === key ? 'page' : undefined">{{ name }}</a>
+      <template v-if="!me?.mustChange"><a v-for="t in tabs" :key="t" :href="`#${t}`" :aria-current="tab === t ? 'page' : undefined">{{ PAGES[t].name }}</a></template>
     </nav>
     <a v-if="progress && tab !== 'scan'" href="#scan" class="working" role="status">正在识别 {{ progress.done }} / {{ progress.total }}</a>
-    <label>阅卷人<input v-model="reviewerDraft" name="reviewer" type="text" placeholder="姓名" @change="saveReviewer" /></label>
-    <label>社区名称<input v-model="communityDraft" name="community" type="text" @change="saveCommunity" /></label>
+    <div v-if="me" class="user">
+      <span>{{ me.name }}（{{ roles }}）</span>
+      <button v-if="!me.mustChange" type="button" class="link" @click="changing = true">改密码</button>
+      <button type="button" class="link" @click="leave">退出</button>
+    </div>
   </header>
-  <KeepAlive include="ScanPage"><component :is="PAGES[tab]" /></KeepAlive>
+  <template v-if="ready">
+    <EnterPage v-if="!me" />
+    <main v-else-if="me.mustChange" class="enter"><PasswordForm forced /></main>
+    <MinePage v-else-if="me.kind === 'candidate'" />
+    <KeepAlive v-else include="ScanPage"><component :is="PAGES[tab!].page" @community="community = $event" /></KeepAlive>
+  </template>
+  <div v-if="changing" class="mask" @keydown.esc="changing = false"><PasswordForm :forced="false" @close="changing = false" /></div>
 </template>

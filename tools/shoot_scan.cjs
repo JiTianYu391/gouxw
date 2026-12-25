@@ -1,6 +1,7 @@
 // 走真实页面：导入坐标模板 → 录答案 → 批量上传 → 复核 → 重拍提示，截图并与真值对照
 // 用法: node tools/shoot_scan.cjs <页面地址> <工作目录> <截图目录>
 const { chromium } = require('playwright')
+const { setup } = require('./account.cjs')
 const fs = require('node:fs')
 const [url, work, out] = process.argv.slice(2)
 const truth = JSON.parse(fs.readFileSync(`${work}/sim/truth.json`, 'utf8'))
@@ -17,7 +18,8 @@ async function open(browser, options) {
   page.setDefaultTimeout(20_000)
   page.on('pageerror', (e) => fail(`页面报错 ${e.message}`))
   page.on('console', (m) => m.type() === 'error' && fail(`控制台 ${m.text()}`))
-  await page.goto(url)
+  await page.goto(`${url}#cards`)
+  await setup(page)
   await page.getByText('导入坐标模板').locator('input').setInputFiles(`${work}/坐标模板.json`)
   await page.getByText('只用于识别').waitFor()
   await page.getByRole('link', { name: '扫描识别' }).click()
@@ -41,7 +43,7 @@ const stored = (page) => page.evaluate(() => new Promise((resolve, reject) => {
     const tx = r.result.transaction(['scans', 'failed'])
     const [a, b] = ['scans', 'failed'].map((n) => tx.objectStore(n).getAll())
     tx.oncomplete = () => (r.result.close(), resolve({
-      scans: a.result.map(({ view, ...s }) => ({ ...s, bytes: view.size })),
+      scans: a.result.map(({ view, ...s }) => ({ ...s, bytes: view.data.length })),
       failed: b.result.map(({ source, ...f }) => f),
     }))
   }

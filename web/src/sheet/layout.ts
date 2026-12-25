@@ -1,7 +1,7 @@
 import qrcode from 'qrcode-generator'
 import { copyText, MAX_COPY, pageCode } from './code'
 import { A4, MONTHLY_HEAD, STYLES, UNIFIED_HEAD, WRITING } from './metrics'
-import type { FontId, PageRect, Prim, Rect, ScoreCell, SheetLayout, SheetSpec, SheetTemplate, SubjectiveRow } from './types'
+import type { ObjectiveRow, FontId, PageRect, Prim, Rect, ScoreCell, SheetLayout, SheetSpec, SheetTemplate, SubjectiveRow } from './types'
 
 export class LayoutError extends Error {}
 
@@ -10,6 +10,8 @@ const UNIFIED_NOTICE = ['1. 答题前请将姓名、部门、准考证号填写�
 
 export const MAX_ONLINE_SCORE = 60
 export const MAX_BAR_SCORE = A4.subjective.cells - 2
+/** 卷标的最大宽度，mm */
+const MAX_PART_WIDTH = 120
 export const MIN_HEIGHT = A4.subjective.minSplit
 
 /** 宋体为汉字 1em、ASCII 0.5em 的等宽排布 */
@@ -24,6 +26,10 @@ export const totalScore = (spec: SheetSpec) => spec.objective.reduce((s, r) => s
 /** 这一行题目用打分条给分 */
 export const hasBar = (spec: SheetSpec, row: SubjectiveRow) => spec.bars && row.kind !== 'blank'
 
+/** 标题后面的小字；没有标题就没有地方印 */
+const noteOf = (r: ObjectiveRow) => (r.title.trim() && r.note?.trim()) || ''
+const noteX = (title: string) => A4.x0 + A4.heading.x + songWidth(title, A4.heading.size) + A4.heading.noteGap
+
 export function blankHeight(row: SubjectiveRow): number {
   const b = WRITING.blank
   return b.firstDy + (Math.ceil(row.count / row.perRow) - 1) * b.pitch + b.padBottom
@@ -36,12 +42,18 @@ export function validateSpec(spec: SheetSpec): string[] {
   if (!st) return ['版式不对']
   if (!spec.title.trim()) errors.push('请填写考试标题')
   if (!int(spec.examNoDigits, 4, st.maxDigits)) errors.push(`准考证号位数须为 4 到 ${st.maxDigits} 位`)
+  for (const [side, p] of [['正面', spec.parts.front], ['反面', spec.parts.back]] as const) {
+    if (spec.style !== 'unified' || !p.show) continue
+    if (!p.text.trim()) errors.push(`请填写${side}卷标的文字，不需要就关掉`)
+    else if (songWidth(p.text.trim(), UNIFIED_HEAD.parts.size) > MAX_PART_WIDTH) errors.push(`${side}卷标太长，最多约 ${Math.floor(MAX_PART_WIDTH / UNIFIED_HEAD.parts.size)} 个汉字`)
+  }
   spec.objective.forEach((r, i) => {
     const name = `第 ${i + 1} 组选择题`
     if (!int(r.count, 1, 100)) errors.push(`${name}的题数须为 1 到 100`)
     if (!int(r.options, r.kind === 'multiple' ? 3 : 2, 8)) errors.push(`${name}的选项数须为 ${r.kind === 'multiple' ? 3 : 2} 到 8`)
     if (!int(r.rows, 1, 10)) errors.push(`${name}的每列题数须为 1 到 10`)
     if (!(r.score > 0)) errors.push(`${name}的每题分值须大于 0`)
+    if (noteOf(r) && noteX(r.title.trim()) + songWidth(noteOf(r), A4.heading.noteSize) > A4.x1) errors.push(`${name}标题后的小字太长，印不下`)
   })
   if (!spec.objective.length && !spec.subjective.length) errors.push('至少需要一道题')
   let no = objectiveCount(spec)
@@ -55,6 +67,7 @@ export function validateSpec(spec: SheetSpec): string[] {
     } else {
       if (r.count !== 1) errors.push(`${name}的题数须为 1`)
       if (!(r.height >= MIN_HEIGHT && r.height <= 500)) errors.push(`${name}高度须在 ${MIN_HEIGHT} 到 500 mm 之间`)
+      if (r.lineGap !== undefined && !(r.lineGap >= 6 && r.lineGap <= 30)) errors.push(`${name}的横线间距须在 6 到 30 mm 之间`)
     }
     no += r.count
   }
@@ -191,14 +204,18 @@ export function layoutSheet(cardId: string, spec: SheetSpec, copy = 1): SheetLay
       }
       const bottom = lastCy + o.padBottom
       if (bottom > A4.bottom) throw new LayoutError('选择题超出正面，请减少题量')
-      if (g.title) heading(g.title, top + o.headingDy)
+      if (g.title) {
+        heading(g.title, top + o.headingDy)
+        const note = noteOf(g.rows[0].row)
+        if (note) text(note, noteX(g.title), top + o.headingDy, A4.heading.noteSize)
+      }
       const rect = { x: x0, y: top, w: x1 - x0, h: bottom - top }
       box(rect)
       sections.push({ title: g.title, box: rect, nos })
       cursor = bottom
       used = true
     }
-    if (isUnified && spec.showParts && spec.objective.length) text('第Ⅰ卷', UNIFIED_HEAD.parts.cx, UNIFIED_HEAD.parts.frontCy, UNIFIED_HEAD.parts.size, { bold: true, anchor: 'middle' })
+    if (isUnified && spec.parts.front.show && spec.objective.length) text(spec.parts.front.text.trim(), UNIFIED_HEAD.parts.cx, UNIFIED_HEAD.parts.frontCy, UNIFIED_HEAD.parts.size, { bold: true, anchor: 'middle' })
   }
 
   // 解答题、填空题、作文
@@ -212,15 +229,15 @@ export function layoutSheet(cardId: string, spec: SheetSpec, copy = 1): SheetLay
     cursor = A4.top
     used = false
   }
-  /** 统考版的第Ⅱ卷另起一面 */
+  /** 统考版的反面卷标：非选择题另起一面，顶上印卷标 */
   const startPart = () => {
     const p = UNIFIED_HEAD.parts
     if (pages.length === 1 && objective.length) nextPage()
     if (pages.length === 1) return
-    text('第Ⅱ卷', p.cx, p.backCy, p.size, { bold: true, anchor: 'middle' })
+    text(spec.parts.back.text.trim(), p.cx, p.backCy, p.size, { bold: true, anchor: 'middle' })
     cursor += p.room
   }
-  if (isUnified && spec.showParts && spec.subjective.length) startPart()
+  if (isUnified && spec.parts.back.show && spec.subjective.length) startPart()
 
   let no = objective.length
   for (const row of spec.subjective) {
@@ -274,7 +291,8 @@ export function layoutSheet(cardId: string, spec: SheetSpec, copy = 1): SheetLay
     }
     if (row.kind === 'essay') {
       const w = WRITING.essay
-      for (let y = answerTop + w.firstDy; y <= top + height - w.padBottom + 0.01; y += w.pitch) line(x0 + w.padX, y, x1 - w.padX, y)
+      const step = row.lineGap ?? w.lineGap
+      for (let y = answerTop + w.top + step; y <= top + height - w.padBottom + 0.01; y += step) line(x0 + w.padX, y, x1 - w.padX, y)
     }
     const regions: PageRect[] = []
     let rest = height

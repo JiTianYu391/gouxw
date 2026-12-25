@@ -1,6 +1,7 @@
 // 走真实页面：识别 → 双评和仲裁 → 结果图 → 改分和日志，截图并与真值对照
 // 用法: node tools/shoot_mark.cjs <页面地址> <月考版工作目录> <统考版工作目录> <截图目录>
 const { chromium, devices } = require('playwright')
+const { addStaff, firstLogin, login, logout, setup } = require('./account.cjs')
 const fs = require('node:fs')
 const [url, monthly, unified, out] = process.argv.slice(2)
 const problems = []
@@ -22,13 +23,17 @@ const load = (work) => {
 }
 const clean = (s) => !s.odd
 
-async function open(browser, d, device = { viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 }) {
+/** 建好管理员王老师，others 为另外要建的阅卷人 */
+async function open(browser, d, device = { viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 }, others = []) {
   const context = await browser.newContext({ ...device, acceptDownloads: true })
   const page = await context.newPage()
   page.setDefaultTimeout(15_000)
   page.on('pageerror', (e) => fail(`页面报错 ${e.message}`))
   page.on('console', (m) => m.type() === 'error' && fail(`控制台 ${m.text()}`))
-  await page.goto(url)
+  await page.goto(`${url}#cards`)
+  await setup(page)
+  for (const name of others) await addStaff(page, name, ['阅卷人'])
+  await page.evaluate(() => (location.hash = 'cards'))
   await page.getByText('导入坐标模板').locator('input').setInputFiles(`${d.work}/坐标模板.json`)
   await page.getByText('只用于识别').waitFor()
   await page.getByRole('link', { name: '扫描识别' }).click()
@@ -50,9 +55,11 @@ const shot = async (page, name, options = {}) => {
   await page.screenshot({ path: `${out}/${name}.jpg`, quality: 86, ...options })
 }
 const go = (page, name) => page.getByRole('navigation', { name: '功能' }).getByRole('link', { name }).click()
-const as = async (page, name) => {
-  await page.locator('input[name=reviewer]').fill(name)
-  await page.locator('input[name=reviewer]').blur()
+/** 换一个人登录。first 表示第一次登录，要先改密码 */
+const as = async (page, name, first = false) => {
+  await logout(page)
+  await (first ? firstLogin(page, name) : login(page, name))
+  await page.getByText(`${name}（`).waitFor()
 }
 const rows = (page) => page.locator('.table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.trim())))
 const pick = (page, copy) => page.getByRole('button', { name: `编号 ${pad(copy)}` }).click()
@@ -101,9 +108,7 @@ async function runMonthly(browser) {
   const name = await download(page, '下载结果图', `${out}/02-月考版-结果图-下载的原图.jpg`)
   if (name !== '实习考试阶段练习一_0826_结果图.jpg') fail(`结果图文件名 ${name}`)
 
-  // 改分：没填姓名时不能改；改完有日志，撤销后恢复
-  if (!(await page.getByRole('button', { name: '改分' }).isDisabled())) fail('没填姓名也能改分')
-  await as(page, '王老师')
+  // 改完有日志，撤销后恢复
   await page.getByRole('button', { name: '改分' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: '6', exact: true }).click()
@@ -135,7 +140,7 @@ async function runMonthly(browser) {
 
 async function runUnified(browser) {
   const d = load(unified)
-  const page = await open(browser, d)
+  const page = await open(browser, d, undefined, ['李老师', '赵老师'])
   await shot(page, '10-统考版-录答案')
   await upload(page, d.files('scan'))
   await shot(page, '11-统考版-识别结果')
@@ -160,9 +165,7 @@ async function runUnified(browser) {
   }
 
   await go(page, '阅卷')
-  await page.getByText('先在右上角填写阅卷人姓名').waitFor()
   await page.locator('input[name=double]').check()
-  await as(page, '王老师')
   const tasks = [...new Set(d.template.subjective.map((q) => q.task))].map((task) => d.template.subjective.flatMap((q, i) => (q.task === task ? [{ ...q, i }] : [])))
   const sheets = d.truth.sheets.filter((s) => s.odd !== 'absent')
   const label = (k) => (k.length > 1 ? `第 ${k[0].no}–${k.at(-1).no} 题` : `第 ${k[0].no} 题`)
@@ -184,9 +187,9 @@ async function runUnified(browser) {
   }
   await mark(1)
   await shot(page, '16-一评完成-等二评')
-  await as(page, '李老师')
+  await as(page, '李老师', true)
   await mark(2)
-  await as(page, '赵老师')
+  await as(page, '赵老师', true)
   await page.getByText('两人评分相差较大').waitFor()
   await shot(page, '17-仲裁')
   const essay = tasks.at(-1)[0]
@@ -195,6 +198,7 @@ async function runUnified(browser) {
   await page.getByText('这一题你能评的都评完了').waitFor()
   // 评过的可以回头改，要写原因
   await as(page, '王老师')
+  await page.locator('.tasks .item').last().click()
   await page.getByRole('button', { name: /上一份/ }).click()
   const last = page.locator('.pad input[type=number]')
   const old = Number(await last.inputValue())
@@ -251,7 +255,6 @@ async function runPhone(browser) {
   await upload(page, d.files('photo').filter((f) => f.includes(`/${pad(s.copy)}-`)))
   const fits = async (name) => (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) && fail(`手机上“${name}”页横向溢出`)
   await go(page, '阅卷')
-  await as(page, '王老师')
   await page.getByRole('heading', { name: '第 46–50 题' }).waitFor()
   await shot(page, '50-手机-阅卷', { fullPage: true })
   await fits('阅卷')
@@ -281,8 +284,6 @@ async function runSwitch(browser) {
   await page.locator('input[name=files]').setInputFiles(files([1, 2]))
   await go(page, '阅卷')
   await page.locator('.working').waitFor()
-  await page.locator('input[name=reviewer]').pressSequentially('王老师', { delay: 150 })
-  await page.locator('input[name=reviewer]').press('Enter')
   await page.getByText('一评，还有 2 份').waitFor()
   const pads = page.locator('.pad input[type=number]')
   await pads.nth(0).fill('')

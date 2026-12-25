@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { saveFile, useExam } from '../exam'
+import { saveFile, useExam } from '../answers'
 import { resultImage, resultPdf } from '../result/export'
 import { scoreText } from '../result/overlay'
-import { ROLE_TEXT } from '../scan/marks'
+import { scoreRows } from '../result/report'
 import { statusOf } from '../scan/sheets'
-import { currentCard, reviewer } from '../session'
+import { publish, publishable, withdraw } from '../publish'
+import { can, currentCard } from '../session'
 import { copyText } from '../sheet/code'
 import { listLogs, type Log } from '../store'
 import ChangeDialog from './ChangeDialog.vue'
 import LogList from './LogList.vue'
 import ResultSheet from './ResultSheet.vue'
 
-const { cards, card, sheets, ready, message, guard, reload, load, decide } = useExam()
+const { cards, card, exam, people, absentees, whoIs, sheets, ready, message, guard, reload, load, decide } = useExam()
 const copy = ref<number | null>(null)
 const logs = shallowRef<Log[]>([])
 const busy = ref('')
@@ -33,25 +34,7 @@ watch(sheets, () => (copy.value = sheet.value?.copy ?? null))
 onMounted(() => guard(async () => (await load(), await refresh())))
 watch(currentCard, () => ((copy.value = null), guard(refresh)))
 
-/** 得分明细：选择题按大题，其他题逐题 */
-const rows = computed(() => {
-  const s = sheet.value
-  if (!s) return []
-  const t = template.value
-  const g = s.grade
-  const scoreOfQuestion = new Map(t.objective.map((q) => [q.no, q.score]))
-  return [
-    ...t.sections.map((x, i) => {
-      const wrong = x.nos.filter((no) => { const q = g.objective.find((o) => o.no === no)!; return q.result === 'wrong' || q.result === 'partial' })
-      return { key: '', name: x.title || '选择题', full: x.nos.reduce((a, no) => a + scoreOfQuestion.get(no)!, 0), score: g.sections[i], note: wrong.length ? `没得满分：${wrong.join('、')}` : '' }
-    }),
-    ...t.subjective.map((q, i) => {
-      const r = g.tasks.find((k) => k.task === q.task)?.result
-      const marks = r && ([1, 2, 3] as const).flatMap((role) => (r.marks[role] ? [`${ROLE_TEXT[role]} ${r.marks[role]!.by} ${r.marks[role]!.scores[q.no]} 分`] : []))
-      return { key: `q${q.no}`, name: `第 ${q.no} 题`, full: q.score, score: g.subjective[i].score, note: g.subjective[i].manual ? '人工改分' : marks ? marks.join('，') || '待阅' : '红笔打分条' }
-    }),
-  ]
-})
+const rows = computed(() => (sheet.value ? scoreRows(template.value, sheet.value) : []))
 
 const label = () => `${sheet.value.grade.examNo ?? copyText(sheet.value.copy)}`
 async function download() {
@@ -66,6 +49,20 @@ async function downloadAll() {
     saveFile(`${template.value.title}_全部结果图.pdf`, await resultPdf(template.value, list, (n) => (busy.value = `正在生成 ${n} / ${list.length}`)))
   })
   busy.value = ''
+}
+/** 发布后又有改动，考生看到的还是旧成绩 */
+const stale = computed(() => !!exam.value?.publishedAt && (logs.value.some((l) => l.at > exam.value!.publishedAt!) || sheets.value.some((s) => s.pages.some(([p]) => p?.createdAt > exam.value!.publishedAt!))))
+const toPublish = computed(() => publishable(sheets.value, people.value))
+async function announce() {
+  const rest = sheets.value.length - toPublish.value.length
+  if (!confirm(`把 ${toPublish.value.length} 人的成绩和答题卡发布给考生本人？${rest ? `还有 ${rest} 份没有完成，这次不发布。` : ''}`)) return
+  await guard(async () => {
+    exam.value = await publish(exam.value!, template.value, sheets.value, people.value, (n, all) => (busy.value = `正在发布 ${n} / ${all}`))
+  })
+  busy.value = ''
+}
+async function retract() {
+  if (confirm('撤下这场考试的成绩？考生将看不到。')) await guard(async () => void (exam.value = await withdraw(exam.value!)))
 }
 async function change(key: string, value: string, reason: string) {
   changing.value = null
@@ -92,11 +89,21 @@ async function undo(key: string) {
         </label>
         <p v-if="sheets.length" class="hint">{{ sheets.length }} 份答卷，{{ finished.length }} 份已出结果</p>
         <button v-if="finished.length" type="button" :disabled="!!busy" @click="downloadAll">下载全部结果图</button>
+        <div v-if="exam && sheets.length" class="publish">
+          <p>{{ exam.publishedAt ? `${new Date(exam.publishedAt).toLocaleString('zh-CN')} 已发布` : '还没有发布，考生看不到成绩' }}</p>
+          <p v-if="stale" class="lock">发布之后又有改动，考生看到的还是旧成绩。</p>
+          <template v-if="can('admin')">
+            <button type="button" class="primary" :disabled="!!busy || !toPublish.length" @click="announce">{{ exam.publishedAt ? '重新发布' : '发布成绩' }}</button>
+            <button v-if="exam.publishedAt" type="button" :disabled="!!busy" @click="retract">撤下成绩</button>
+          </template>
+          <p v-else class="hint">由管理员发布。</p>
+          <p v-if="absentees.length" class="hint">还有 {{ absentees.length }} 人没有答卷</p>
+        </div>
         <ul class="picker">
           <li v-for="s in sheets" :key="s.copy">
             <button type="button" class="item" :class="{ on: s.copy === sheet?.copy }" :aria-current="s.copy === sheet?.copy" @click="copy = s.copy">
               <strong>{{ s.grade.examNo ?? '考号未定' }}</strong><b>{{ s.total === null ? '' : scoreText(s.total) }}</b>
-              <span>编号 {{ copyText(s.copy) }}，{{ statusOf(s) }}</span>
+              <span><template v-if="whoIs(s.grade.examNo)">{{ whoIs(s.grade.examNo) }}<br /></template>编号 {{ copyText(s.copy) }}，{{ statusOf(s) }}</span>
             </button>
           </li>
         </ul>
@@ -108,6 +115,7 @@ async function undo(key: string) {
       <template v-if="sheet">
         <div class="bar">
           <h2>考号 {{ sheet.grade.examNo ?? '未定' }}</h2>
+          <span>{{ whoIs(sheet.grade.examNo) }}</span>
           <span>{{ sheet.total === null ? statusOf(sheet) : `总分 ${scoreText(sheet.total)} / ${template.totalScore}` }}</span>
           <span v-if="busy" role="status">{{ busy }}</span>
           <button type="button" :disabled="index === 0" @click="copy = sheets[index - 1].copy">上一份</button>
@@ -118,8 +126,7 @@ async function undo(key: string) {
 
         <div class="below">
           <div v-if="!sheet.grade.absent">
-            <div class="bar"><h2>得分明细</h2><button type="button" :disabled="!reviewer" @click="changing = `q${template.subjective[0]?.no ?? 1}`">改分</button></div>
-            <p v-if="!reviewer" class="hint">改分前先在右上角填写阅卷人姓名。</p>
+            <div class="bar"><h2>得分明细</h2><button type="button" @click="changing = `q${template.subjective[0]?.no ?? 1}`">改分</button></div>
             <div class="table">
               <table>
                 <thead><tr><th>题目</th><th class="n">得分</th><th class="n">满分</th><th>说明</th></tr></thead>

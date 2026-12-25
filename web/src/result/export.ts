@@ -1,6 +1,7 @@
 import type { Sheet } from '../scan/sheets'
 import { A4 } from '../sheet/metrics'
 import type { SheetTemplate } from '../sheet/types'
+import { openImage } from '../store'
 import { INK_OPACITY } from './ink'
 import { overlay } from './overlay'
 
@@ -15,7 +16,7 @@ async function drawPage(ctx: CanvasRenderingContext2D, t: SheetTemplate, sheet: 
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, w, h)
   if (scan) {
-    const image = await createImageBitmap(scan.view)
+    const image = await createImageBitmap(await openImage(scan.view))
     ctx.drawImage(image, 0, 0, w, h)
     image.close()
   }

@@ -1,23 +1,47 @@
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { type Exam, type PaperItem, paperOf } from './exam/compose'
 import { questionsOf, type Resolved } from './scan/grade'
 import { listTasks, type Mark } from './scan/marks'
 import { buildSheets, type Sheet } from './scan/sheets'
-import { currentCard, received, signature } from './session'
+import { currentCard, received, reviewer } from './session'
 import type { SheetTemplate } from './sheet/types'
-import { type Card, listCards, listMarks, listScans, saveResolved, type Scan } from './store'
+import { type Card, getExam, listCards, listMarks, listPeople, listScans, openImage, type Person, saveResolved, type Scan } from './store'
 
 /** 识别、阅卷、结果三页共用的数据：已印出的卡、当前卡的答卷和评分 */
 export function useExam() {
   const cards = ref<Card[]>([])
   const scans = shallowRef<Scan[]>([])
   const marks = shallowRef<Mark[]>([])
+  /** 这张卡对应的考试，单独新建的卡没有 */
+  const exam = shallowRef<Exam>()
+  const people = shallowRef(new Map<string, Person>())
   const ready = ref(false)
   const message = ref('')
 
   const card = computed(() => cards.value.find((c) => c.id === currentCard.value))
-  const sheets = computed<Sheet[]>(() => (card.value ? buildSheets(card.value, scans.value, marks.value) : []))
+  const roster = computed(() => (exam.value?.candidates.length ? new Set(exam.value.candidates) : undefined))
+  const sheets = computed<Sheet[]>(() => (card.value ? buildSheets(card.value, scans.value, marks.value, roster.value) : []))
   const tasks = computed(() => (card.value ? listTasks(card.value.template!, card.value.rules) : []))
   const questions = computed(() => (card.value ? questionsOf(card.value.template!) : []))
+
+  /** 按题号查试卷上的原题 */
+  const printed = computed(() => {
+    const e = exam.value
+    if (!e?.paper) return new Map<number, PaperItem>()
+    const byId = new Map(e.paper.map((q) => [q.id, q]))
+    return new Map(paperOf(e, (id) => byId.get(id)).flatMap((s) => s.items.map((x) => [x.no, x] as const)))
+  })
+  /** 名单里还没有答卷的人 */
+  const absentees = computed(() => {
+    if (!roster.value) return []
+    const came = new Set(sheets.value.map((s) => s.grade.examNo))
+    return [...roster.value].filter((no) => !came.has(no)).sort()
+  })
+  /** 考号对应的姓名和部门，名单里没有时为空 */
+  const whoIs = (examNo: string | null) => {
+    const p = examNo ? people.value.get(examNo) : undefined
+    return p ? `${p.name}（${p.department}）` : ''
+  }
 
   async function guard(run: () => Promise<void>) {
     message.value = ''
@@ -29,8 +53,11 @@ export function useExam() {
   }
   async function reload() {
     const id = currentCard.value
-    const [a, b] = id ? await Promise.all([listScans(id), listMarks(id)]) : [[], []]
+    const examId = cards.value.find((c) => c.id === id)?.examId
+    const [a, b, e, p] = await Promise.all([id ? listScans(id) : [], id ? listMarks(id) : [], examId ? getExam(examId) : undefined, listPeople()])
     if (id !== currentCard.value) return
+    exam.value = e
+    people.value = new Map(p.map((x) => [x.examNo, x]))
     scans.value = a
     marks.value = b
   }
@@ -52,13 +79,13 @@ export function useExam() {
     const { [key]: _, ...rest } = scan.resolved
     const next: Resolved = value === null ? rest : { ...rest, [key]: { value, at: Date.now() } }
     await saveResolved(scan.id, next, {
-      cardId: scan.cardId, copy: sheet.copy, by: signature(), item: nameOfKey(key), reason,
+      cardId: scan.cardId, copy: sheet.copy, by: reviewer.value, item: nameOfKey(key), reason,
       from: currentValue(sheet, key), to: value === null ? '恢复自动结果' : describe(key, value),
     })
     await reload()
   }
 
-  return { cards, card, scans, marks, sheets, tasks, questions, ready, message, guard, reload, load, decide }
+  return { cards, card, exam, people, printed, absentees, whoIs, scans, marks, sheets, tasks, questions, ready, message, guard, reload, load, decide }
 }
 
 const pageOfKey = (t: SheetTemplate, key: string) => t.subjective.find((q) => `q${q.no}` === key)?.page ?? 1
@@ -76,13 +103,21 @@ function currentValue({ grade }: Sheet, key: string): string {
   return v === null || v === undefined ? '未定' : describe(key, String(v))
 }
 
-/** 图片的临时地址，页面关掉时释放 */
+/** 图片的临时地址，用到哪张才解密哪张，解好之前为空；页面关掉时释放 */
 export function useUrls() {
-  const urls = new Map<string, string>()
-  onUnmounted(() => urls.forEach((u) => URL.revokeObjectURL(u)))
+  const urls = shallowReactive(new Map<string, string>())
+  const asked = new Set<string>()
+  let gone = false
+  onUnmounted(() => {
+    gone = true
+    urls.forEach((u) => URL.revokeObjectURL(u))
+  })
   return (s: Scan) => {
-    if (!urls.has(s.id)) urls.set(s.id, URL.createObjectURL(s.view))
-    return urls.get(s.id)!
+    if (!asked.has(s.id)) {
+      asked.add(s.id)
+      void openImage(s.view).then((b) => gone || urls.set(s.id, URL.createObjectURL(b)))
+    }
+    return urls.get(s.id)
   }
 }
 

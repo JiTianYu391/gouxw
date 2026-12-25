@@ -1,6 +1,8 @@
 """用虚构考生模拟同一批答题卡的扫描件和手机照片。
 
-用法: python3 tools/simulate.py <空白卡目录> <坐标模板.json> <输出目录> [第一份的编号] [随机种子]
+用法: python3 tools/simulate.py <空白卡目录> <坐标模板.json> <输出目录> [第一份的编号] [随机种子] [考试.json]
+
+考试.json 给出标准答案 key 和到场的考生 people（examNo、name、department），不给时用脚本自带的答案和考生。
 
 空白卡目录里是系统导出的多份 PDF 按 300 DPI 转出的 p-01.png、p-02.png…，每份两页，由 tools/check_sheet.sh 生成。
 输出: scan/*.jpg、photo/*.jpg（同一份答卷的每一面各一张）、bad/*.jpg（应当提示重拍的照片）、truth.json（标准答案和每份的真值）
@@ -18,6 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 blank_dir, template_path, out = sys.argv[1:4]
 first = int(sys.argv[4]) if len(sys.argv) > 4 else 1
 seed = int(sys.argv[5]) * 10000 if len(sys.argv) > 5 else 0
+EXAM = json.load(open(sys.argv[6])) if len(sys.argv) > 6 else None
 blanks = sorted(glob.glob(f"{blank_dir}/p-*.png"))
 count = len(blanks) // 2
 T = json.load(open(template_path))
@@ -26,13 +29,18 @@ FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../web/public/f
 BARS = any(q["bar"] for q in T["subjective"])
 SURNAME, GIVEN = "赵钱孙李周吴郑王冯陈", "甲乙丙丁戊己庚辛壬癸"
 DEPTS = ["管理部", "内核开发部", "自行车动作部", "软件部", "游戏部"]
+GAP = next((r.get("lineGap", 15.1) for r in T["spec"]["subjective"] if r.get("kind") == "essay"), 15.1)  # 作文横线间距
 TEXT = "先确认需求再动手改代码提交前运行全部测试记录每一步的结果遇到问题及时沟通并写清楚复现方法"
 BAD = {"crop": "缺角", "fold": "折角", "defocus": "失焦", "motion": "手抖", "glare": "反光"}
 # 每份异常卡只放一种异常，真值为 review 的项目必须进人工复核
 ODD = ["blank", "double", "smudge", "two-lines", "no-line", "border", "digit", "outside"] if BARS else ["blank", "double", "smudge", "faint", "digit", "absent", "absent-answered"]
+if EXAM:  # stranger 为考号不在名单里
+    ODD = ["blank", "double", "faint", "digit", "stranger", "absent"]
 
 
 def make_key():
+    if EXAM:
+        return EXAM["key"]
     if BARS:
         return list("DBADCBABDAABBACBDDBBDAABCDCBCB")
     rng = np.random.default_rng(1)
@@ -89,6 +97,9 @@ def compose(i):
     front = pages[0]
     odd = ODD[i - (count - len(ODD))] if i and i >= count - len(ODD) else None
     no = f"{int(rng.integers(1, 10000)):04d}" if i else "0826"
+    person = EXAM["people"][i] if EXAM else None
+    if person:
+        no = "9876" if odd == "stranger" else person["examNo"]
     truth = {"copy": first + i, "odd": odd, "exam": no}
 
     def choose(q, a):
@@ -103,7 +114,9 @@ def compose(i):
 
     chosen = [choose(q, a) for q, a in zip(T["objective"], KEY)]
     scores = [int(rng.integers(0, q["score"] + 1)) for q in T["subjective"]]
-    if i == 0 and BARS:  # 验收用例
+    if EXAM:
+        pass
+    elif i == 0 and BARS:  # 验收用例
         chosen = [("C" if a == "A" else "A") if k + 1 in (12, 24, 30) else a for k, a in enumerate(KEY)]
         scores = [4, 9, 12, 10]
     elif i == 0:  # 统考版：第 3、33 题错，第 16 题漏选，填空、简答和写作部分得分、满分、零分都有
@@ -162,9 +175,9 @@ def compose(i):
                 other = next(c for c in bar["cells"] if c["value"] is not None and abs(c["value"] - scores[k]) == 2)
                 red_line(img, bar, other["x"] + other["w"] / 2, rng)
         red_line(img, bar, x, rng)
-    name = SURNAME[i % 10] + GIVEN[i % 9] + GIVEN[(i * 3) % 10]
+    name, dept = (person["name"], person["department"]) if person else (SURNAME[i % 10] + GIVEN[i % 9] + GIVEN[(i * 3) % 10], DEPTS[i % 5])
     spots = [(63, 38), (63, 47), (63, 56.5)] if BARS else [(28.5, 38.6), (73.5, 38.6), (28.5, 45.3)]
-    texts = [[(x, y, v, 4.2, rng) for (x, y), v in zip(spots, (name, DEPTS[i % 5], no))], []]
+    texts = [[(x, y, v, 4.2, rng) for (x, y), v in zip(spots, (name, dept, no))], []]
     texts[0] += [(d["write"]["x"] + 2.6, d["write"]["y"] + .3, no[k], 4.2, rng) for k, d in enumerate(T["examNo"]["digits"])]
 
     def words(lo, hi):
@@ -177,8 +190,8 @@ def compose(i):
             texts[q["page"] - 1].append((c["x"] + 9, c["y"] + c["h"] - 8, words(3, 8), 4.3, rng))
             continue
         for reg in q["regions"]:
-            pitch = 15.1 if q["kind"] == "essay" else 7.5
-            y = reg["y"] + (14.3 if q["kind"] == "essay" else 12)
+            pitch = GAP if q["kind"] == "essay" else 7.5
+            y = reg["y"] + (GAP - .8 if q["kind"] == "essay" else 12)
             for _ in range(int(rng.integers(2, 5))):
                 if y < reg["y"] + reg["h"] - 6:
                     texts[reg["page"] - 1].append((reg["x"] + 6, y, words(12, 24), 4.3, rng))

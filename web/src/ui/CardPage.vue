@@ -4,8 +4,10 @@ import { copyText, MAX_COPY } from '../sheet/code'
 import { loadFont } from '../sheet/fonts'
 import { layoutSheet, totalScore } from '../sheet/layout'
 import type { SheetLayout, StyleId } from '../sheet/types'
-import { saveFile } from '../exam'
-import { type Card, cardFromTemplate, countScans, createCard, issueCopies, listCards, removeCard, saveCard } from '../store'
+import { saveFile } from '../answers'
+import { currentCard } from '../session'
+import { type Card, cardFromTemplate, countScans, createCard, issueCopies, listCards, listExams, removeCard, saveCard } from '../store'
+import type { Exam } from '../exam/compose'
 import SheetForm from './SheetForm.vue'
 import SheetPreview from './SheetPreview.vue'
 
@@ -20,7 +22,9 @@ const message = ref('')
 const pending = ref<'pdf' | 'json' | null>(null)
 const copies = ref(10)
 
+const exams = ref<Exam[]>([])
 const card = computed(() => cards.value.find((c) => c.id === currentId.value))
+const exam = computed(() => exams.value.find((e) => e.id === card.value?.examId))
 const locked = computed(() => !!card.value?.lockedAt)
 const result = computed<{ layout?: SheetLayout; error?: string }>(() => {
   if (!card.value) return {}
@@ -39,9 +43,9 @@ const range = computed(() => {
 
 onMounted(async () => {
   await guard(async () => {
-    cards.value = await listCards()
-    if (!cards.value.length) await add('monthly')
-    else currentId.value = cards.value[0].id
+    ;[cards.value, exams.value] = await Promise.all([listCards(), listExams()])
+    // 从“考试”页过来时直接打开那张卡
+    currentId.value = (cards.value.find((c) => c.id === currentCard.value) ?? cards.value[0])?.id ?? ''
   })
   ready.value = true
 })
@@ -100,6 +104,9 @@ async function lock(c: Card, layout: SheetLayout) {
 
 function download(kind: 'pdf' | 'json') {
   if (kind === 'json' && locked.value) return void exportCard('json')
+  // 由考试生成的卡，第一次按考生人数印
+  const people = exam.value?.candidates.length
+  if (people && !card.value!.issued) copies.value = Math.min(people, MAX_BATCH)
   pending.value = kind
 }
 
@@ -154,12 +161,11 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
             <strong>{{ c.spec.title || '未命名' }}</strong>
             <span>{{ c.id }}，{{ state(c) }}</span>
           </button>
-          <button type="button" class="link" :aria-label="`删除 ${c.id}`" @click="remove(c)">删除</button>
+          <button v-if="!c.examId" type="button" class="link" :aria-label="`删除 ${c.id}`" @click="remove(c)">删除</button>
         </li>
       </ul>
       <label class="button">导入坐标模板<input type="file" accept=".json,application/json" @change="importTemplate" /></label>
       <p class="hint">要在另一台设备上识别，先在这里下载坐标模板，再到那台设备导入。</p>
-      <p class="hint">数据只保存在这台设备的浏览器里，清除浏览器数据会一并删除。</p>
     </nav>
 
     <template v-if="card">
@@ -169,7 +175,8 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
           {{ time(card.lockedAt!) }} 已下载，结构已锁定。要修改请复制为新卡。
           <button type="button" @click="guard(() => add(card!))">复制为新卡</button>
         </p>
-        <SheetForm v-model="card.spec" :locked="locked" />
+        <p v-if="exam && !locked" class="lock">由考试“{{ exam.title }}”生成。这里可以改版式、文字和作答框高度；题数和分值跟着试卷走，要改请到“考试”页撤回定稿。</p>
+        <SheetForm v-model="card.spec" :locked="locked" :fixed="!!card.examId" />
       </div>
 
       <section class="preview">
@@ -181,12 +188,12 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
         </div>
         <p v-if="message" class="error" role="alert">{{ message }}</p>
         <p v-if="result.error" class="error" role="alert">{{ result.error }}</p>
-        <div v-if="result.layout" class="canvas" :class="{ actual: actualSize }"><SheetPreview :layout="result.layout" /></div>
+        <div v-if="result.layout" class="canvas" :class="{ actual: actualSize }"><SheetPreview :pages="result.layout.pages" name="答题卡" /></div>
       </section>
     </template>
     <div v-else>
       <p v-if="message" class="error" role="alert">{{ message }}</p>
-      <p class="empty">还没有答题卡，点左边的“新建”开始。</p>
+      <p class="empty">还没有答题卡。在“考试”页定稿后会自动生成；也可以点左边的按钮单独新建。</p>
     </div>
   </main>
 
@@ -195,6 +202,7 @@ const state = (c: Card) => (c.imported ? '导入，仅识别' : c.issued ? `已�
       <h2 id="dialog-title">{{ pending === 'pdf' ? '下载 PDF' : '下载坐标模板' }}</h2>
       <template v-if="pending === 'pdf'">
         <label>份数<input v-model.number="copies" name="copies" type="number" min="1" :max="MAX_BATCH" autofocus /></label>
+        <p v-if="exam?.candidates.length">这场考试有 {{ exam.candidates.length }} 名考生，可以多印几份备用。</p>
         <p v-if="copiesOk">这次的编号是 {{ range }}。每份编号不同，正反面靠它配对，所以请按人数下载，不要拿一份去复印。</p>
         <p v-else class="error">份数须为 1 到 {{ Math.min(MAX_BATCH, MAX_COPY - card.issued) }} 的整数。</p>
         <p>打印时选 A4 纸、实际大小（100%）{{ twoSided ? '、双面打印、沿长边翻转' : '、单面打印' }}。</p>

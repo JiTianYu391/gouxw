@@ -57,7 +57,7 @@ export function drawScan(layout: SheetLayout, page: number, mark: (p: Paper) => 
       line(x, y + bh, x + bw, y + bh, p.sw, [0, 0, 0])
       line(x, y, x, y + bh, p.sw, [0, 0, 0])
       line(x + bw, y, x + bw, y + bh, p.sw, [0, 0, 0])
-    } else {
+    } else if (p.t === 'text') {
       const wide = p.text.length * p.size * 0.5
       const x = p.x - (p.anchor === 'middle' ? wide / 2 : p.anchor === 'end' ? wide : 0)
       rect({ x, y: p.y - p.size * 0.65, w: wide, h: p.size * 0.65 }, [40, 40, 40], 0.3)

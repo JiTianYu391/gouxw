@@ -64,7 +64,7 @@ export const A4 = {
     minSplit: 25,
   },
 
-  heading: { x: 1.65, size: 3.7 },
+  heading: { x: 1.65, size: 3.7, noteSize: 2.8, noteGap: 1 },
   top: 19.95,
   /** 换页后标题占的高度 */
   headingRoom: 8,
@@ -115,7 +115,7 @@ export const UNIFIED_HEAD = {
 /** 填空题和作文，尺寸来自统考样张右半页 */
 export const WRITING = {
   blank: { firstDy: 15.7, pitch: 18.3, padBottom: 10.3, padX: 2, gap: 4 },
-  essay: { firstDy: 19.5, pitch: 15.1, padBottom: 6, padX: 4 },
+  essay: { top: 4.4, lineGap: 15.1, padBottom: 6, padX: 4 },
 } as const
 
 /** 二维码可能出现的位置，识别时逐个尝试 */

@@ -1,6 +1,7 @@
 // 真实页面：新建统考版 → 截图、下载空白卡 → 在表单里搭出与统考样张相同的题目结构 → 下载对照用的卡
 // 用法: node tools/shoot_unified.cjs <页面地址> <截图目录> <工作目录>
 const { chromium } = require('playwright')
+const { setup } = require('./account.cjs')
 const [url, out, work] = process.argv.slice(2)
 
 const OBJECTIVE = [['一、听力理解', 15, 1, 3, 3], ['二、单项填空', 10, 1, 4, 2], ['三、完形填空', 10, 1, 4, 2], ['四、阅读理解', 10, 2, 4, 5], ['', 5, 1, 2, 5], ['', 5, 1, 6, 5], ['五、补全对话', 5, 1, 7, 5]]
@@ -23,7 +24,8 @@ const WRITTEN = [['六、完成句子', 'blank', 2, 5, 3], ['七、综合填空'
     await save(page.getByRole('dialog').getByRole('button', { name: /下载$/ }), file)
     await page.getByText('结构已锁定').waitFor()
   }
-  await page.goto(url)
+  await page.goto(`${url}#cards`)
+  await setup(page)
   await page.getByRole('button', { name: '新建统考版' }).click()
   await page.getByText('A4 正反面，满分 100 分').waitFor()
   await page.evaluate(() => document.fonts.ready)

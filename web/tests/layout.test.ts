@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs'
 import { PDFDocument } from 'pdf-lib'
 import { describe, expect, it } from 'vitest'
 import { pageCode, parsePageCode } from '../src/sheet/code'
-import { answerRow, newCardId, objectiveRow, sampleSpec } from '../src/sheet/defaults'
+import { answerRow, newCardId, objectiveRow, partLabels, sampleSpec, unifiedSpec } from '../src/sheet/defaults'
 import { LayoutError, layoutSheet, validateSpec } from '../src/sheet/layout'
-import { MissingGlyphError, renderPdf } from '../src/sheet/pdf'
+import { MissingGlyphError, renderPages, renderPdf } from '../src/sheet/pdf'
 import type { FontFile } from '../src/sheet/fonts'
+import type { Prim, SheetSpec } from '../src/sheet/types'
+import { upgradeSpec } from '../src/sheet/upgrade'
 
 const ID = 'K7Q2M9XA'
 const load = async (id: FontFile) => {
@@ -154,4 +156,41 @@ describe('PDF', () => {
 
 it('卡号为 8 位，不含易混字符', () => {
   for (let i = 0; i < 200; i++) expect(newCardId()).toMatch(/^[2-9A-HJ-NP-Z]{8}$/)
+})
+
+describe('字库', () => {
+  const page = (text: string): Prim[][] => [[{ t: 'text', x: 20, y: 20, text, size: 4, font: 'song', bold: false, anchor: 'start' }]]
+  it('题目里常用的符号都印得出来', async () => {
+    const text = 'O(n²)、x³、10⁹、H₂O、log₂n、37.5°C、±0.5、3×4÷2、½、µs、café、α β π λ、≤ ≥ ≠ ≈ ∞ √ ∑、→ ← ↑ ↓、✓ ✗、•、–、—、…、￥ € £、© ®、①②③、│─┌└├'
+    expect((await PDFDocument.load(await renderPages(page(text), { title: '符号' }, load))).getPageCount()).toBe(1)
+  })
+})
+
+describe('卷标', () => {
+  const words = (pages: Prim[][]) => pages.map((p) => p.flatMap((x) => (x.t === 'text' ? [x.text] : [])))
+  const pages = (parts: SheetSpec['parts']) => words(layoutSheet('ABCDEFGH', { ...unifiedSpec(), parts }).pages)
+  it('正反面各自开关，字可以改', () => {
+    const [front, back] = pages(partLabels(true))
+    expect([front.includes('第Ⅰ卷'), back.includes('第Ⅱ卷')]).toEqual([true, true])
+    const only = pages({ front: { show: false, text: '第Ⅰ卷' }, back: { show: true, text: '非选择题部分' } })
+    expect([only[0].includes('第Ⅰ卷'), only[1].includes('非选择题部分')]).toEqual([false, true])
+    expect(pages(partLabels(false)).flat().some((t) => t.includes('卷') && t.startsWith('第'))).toBe(false)
+  })
+  it('正面卷标印在原有的空当里，关掉不动坐标；反面关掉后内容上移，不留空白', () => {
+    const top = (front: boolean, back: boolean) => {
+      const { template } = layoutSheet('ABCDEFGH', { ...unifiedSpec(), parts: { front: { show: front, text: '第Ⅰ卷' }, back: { show: back, text: '第Ⅱ卷' } } })
+      const back1 = template.subjective.find((q) => q.page === 2)!
+      return [template.objective[0].options[0].y, (back1.cell ?? back1.regions[0]).y]
+    }
+    const [on, noBack, noFront] = [top(true, true), top(true, false), top(false, true)]
+    expect(noBack[0]).toBe(on[0])
+    expect(noBack[1]).toBeLessThan(on[1])
+    expect(noFront).toEqual(on)
+  })
+  it('太长的卷标不让印，旧数据的开关照旧', () => {
+    expect(() => pages({ front: { show: true, text: '很长的卷标'.repeat(20) }, back: { show: false, text: '' } })).toThrow()
+    const { parts: _, ...old } = unifiedSpec()
+    expect(upgradeSpec({ ...old, showParts: true }).parts).toEqual(partLabels(true))
+    expect(upgradeSpec({ ...old, showParts: false }).parts).toEqual(partLabels(false))
+  })
 })

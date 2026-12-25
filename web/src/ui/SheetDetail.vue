@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { describe, nameOfKey, useUrls } from '../exam'
+import { describe, nameOfKey, useUrls } from '../answers'
 import type { Pending } from '../scan/grade'
 import { type Sheet, statusOf } from '../scan/sheets'
 import { copyText } from '../sheet/code'
@@ -9,7 +9,7 @@ import type { Rect } from '../sheet/types'
 import type { Card, Scan } from '../store'
 import Crop from './Crop.vue'
 
-const props = defineProps<{ card: Card; sheet: Sheet; hasNext: boolean }>()
+const props = defineProps<{ card: Card; sheet: Sheet; hasNext: boolean; who: string }>()
 const emit = defineEmits<{ close: []; next: []; resolve: [key: string, value: string | null, reason: string]; remove: [scan: Scan] }>()
 
 const template = computed(() => props.card.template!)
@@ -38,6 +38,7 @@ function review(p: Pending): { area: Rect; many?: boolean; choices: { value: str
   const s = template.value.subjective.find((o) => o.no === no)!
   return { area: around([s.bar!], 5, 7), choices: Array.from({ length: s.score + 1 }, (_, i) => ({ value: String(i), text: String(i) })) }
 }
+const examTodo = computed(() => props.sheet.conflict || props.sheet.stranger || props.sheet.grade.examNo === null)
 const examArea = computed(() => around(template.value.examNo.digits.flatMap((d) => [d.write, ...d.options]), 3, 0.4))
 const pending = computed(() => props.sheet.grade.pending.filter((p) => p.key !== 'exam').map((p) => ({ ...p, ...review(p), scan: props.sheet.pages[p.page - 1][0] })))
 
@@ -117,13 +118,15 @@ const answers = computed(() =>
           </article>
         </template>
 
-        <article v-if="front" :class="{ todo: sheet.conflict || sheet.grade.examNo === null }">
+        <article v-if="front" :class="{ todo: examTodo }">
           <h3>
             考号
             <small v-if="sheet.conflict">和另一份重复</small>
+            <small v-else-if="sheet.stranger">不在这场考试的名单里。填错了就改正；确实来考了，到“考试”页把这个人加进名单</small>
             <small v-else-if="sheet.grade.examNo === null">{{ sheet.grade.pending.find((p) => p.key === 'exam')?.reason }}</small>
+            <small v-else>{{ who }}</small>
           </h3>
-          <Crop v-if="sheet.conflict || sheet.grade.examNo === null" class="exam" :url="urlOf(front)" :area="examArea" label="准考证号填涂区" />
+          <Crop v-if="examTodo" class="exam" :url="urlOf(front)" :area="examArea" label="准考证号填涂区" />
           <form class="inline" @submit.prevent="saveExam">
             <input v-model.trim="examDraft" name="examNo" type="text" inputmode="numeric" required :pattern="examPattern" :title="`${template.examNo.digits.length} 位数字`" aria-label="考号" />
             <button type="submit" :disabled="examDraft === (sheet.grade.examNo ?? '')">改为这个考号</button>
@@ -162,7 +165,7 @@ const answers = computed(() =>
         <template v-for="(page, i) in sheet.pages" :key="i">
           <figure v-if="page[0]">
             <svg class="sheet" :viewBox="`0 0 ${A4.paper.w} ${A4.paper.h}`" role="img" :aria-label="`第 ${i + 1} 页识别结果`">
-              <image :href="urlOf(page[0])" :width="A4.paper.w" :height="A4.paper.h" preserveAspectRatio="none" />
+              <image v-if="urlOf(page[0])" :href="urlOf(page[0])" :width="A4.paper.w" :height="A4.paper.h" preserveAspectRatio="none" />
               <rect v-for="(m, k) in marks(i + 1)" :key="k" :class="m.todo ? 'open' : 'read'" :x="m.rect.x - 0.4" :y="m.rect.y - 0.4" :width="m.rect.w + 0.8" :height="m.rect.h + 0.8" />
             </svg>
             <figcaption>
