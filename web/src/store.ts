@@ -28,6 +28,8 @@ export interface Card {
   /** 选择题答案，锁定后仍可改；多选题为按字母顺序排列的多个字母 */
   answers: string[]
   rules: Rules
+  /** 及格线，占满分的百分比；不填为 60 */
+  passLine?: number
   /** 从别的设备导入的卡只用于识别，不能再印，否则编号会重复 */
   imported: boolean
   copiedFrom: string | null
@@ -423,7 +425,7 @@ export function createCard(from: Card | StyleId | { spec: SheetSpec; answers: st
   const now = Date.now()
   const base = { id: newCardId(), createdAt: now, updatedAt: now, lockedAt: null, template: null, issued: 0, imported: false }
   if (typeof from === 'string') return { ...base, spec: DEFAULT_SPEC[from](), answers: [], rules: { ...DEFAULT_RULES }, copiedFrom: null, examId: null }
-  if ('id' in from) return { ...base, spec: plain(from.spec), answers: [], rules: { ...from.rules }, copiedFrom: from.id, examId: null }
+  if ('id' in from) return { ...base, spec: plain(from.spec), answers: [], rules: { ...from.rules }, passLine: from.passLine, copiedFrom: from.id, examId: null }
   return { ...base, spec: plain(from.spec), answers: [...from.answers], rules: { ...DEFAULT_RULES }, copiedFrom: null, examId: from.examId }
 }
 

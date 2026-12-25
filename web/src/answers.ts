@@ -27,9 +27,9 @@ export function useExam() {
   /** 按题号查试卷上的原题 */
   const printed = computed(() => {
     const e = exam.value
-    if (!e?.paper) return new Map<number, PaperItem>()
+    if (!e?.paper) return new Map<number, PaperItem & { section: string }>()
     const byId = new Map(e.paper.map((q) => [q.id, q]))
-    return new Map(paperOf(e, (id) => byId.get(id)).flatMap((s) => s.items.map((x) => [x.no, x] as const)))
+    return new Map(paperOf(e, (id) => byId.get(id)).flatMap((s) => s.items.map((x) => [x.no, { ...x, section: s.title }] as const)))
   })
   /** 名单里还没有答卷的人 */
   const absentees = computed(() => {
